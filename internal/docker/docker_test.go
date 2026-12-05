@@ -121,3 +121,24 @@ func TestAnonymousVolumes(t *testing.T) {
 		t.Errorf("anonymousVolumes = %+v, want %+v", got, want)
 	}
 }
+
+func TestDependents(t *testing.T) {
+	mk := func(id, name string, hc container.HostConfig) container.InspectResponse {
+		return container.InspectResponse{ContainerJSONBase: &container.ContainerJSONBase{ID: id, Name: "/" + name, HostConfig: &hc}}
+	}
+	target := mk(oldID, "db", container.HostConfig{})
+	all := []container.InspectResponse{
+		target,
+		mk("1111", "sidecar", container.HostConfig{NetworkMode: "container:" + oldID}),
+		mk("2222", "backup", container.HostConfig{VolumesFrom: []string{"db:ro"}}),
+		mk("3333", "web", container.HostConfig{Links: []string{"/db:/web/database"}, IpcMode: "container:db"}),
+		mk("4444", "other", container.HostConfig{NetworkMode: "bridge", VolumesFrom: []string{"dbx"}}),
+		mk("5555", "short", container.HostConfig{PidMode: container.PidMode("container:" + oldID[:12])}),
+		mk("6666", "tooshort", container.HostConfig{PidMode: "container:0123"}),
+	}
+	got := dependents(target, all)
+	want := []string{"sidecar (network_mode)", "backup (volumes_from)", "web (ipc, link)", "short (pid)"}
+	if !slices.Equal(got, want) {
+		t.Errorf("dependents = %q, want %q", got, want)
+	}
+}

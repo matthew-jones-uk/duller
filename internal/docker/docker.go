@@ -78,19 +78,32 @@ type Container struct {
 	// AnonymousVolumes are the paths of anonymous volumes, which a plain
 	// recreate would replace with empty ones.
 	AnonymousVolumes []string
+	// Dependents are containers (running or not) that refer to this one by
+	// ID or name and would break if it were recreated, with how they refer
+	// to it, e.g. "web (network_mode)".
+	Dependents []string
 }
 
-// Running lists running containers with their image details.
+// Running lists running containers with their image details. It inspects
+// stopped containers too, to find dependents.
 func (c *Client) Running(ctx context.Context) ([]Container, error) {
-	list, err := c.api.ContainerList(ctx, container.ListOptions{})
+	list, err := c.api.ContainerList(ctx, container.ListOptions{All: true})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Container, 0, len(list))
+	all := make([]container.InspectResponse, 0, len(list))
 	for _, s := range list {
 		ctr, err := c.api.ContainerInspect(ctx, s.ID)
 		if err != nil {
 			return nil, fmt.Errorf("inspect %s: %w", s.ID, err)
+		}
+		all = append(all, ctr)
+	}
+
+	out := []Container{}
+	for _, ctr := range all {
+		if ctr.State == nil || !ctr.State.Running {
+			continue
 		}
 		img, err := c.api.ImageInspect(ctx, ctr.Image)
 		if err != nil {
@@ -117,9 +130,52 @@ func (c *Client) Running(ctx context.Context) ([]Container, error) {
 			ImageCreated: created,
 
 			AnonymousVolumes: anon,
+			Dependents:       dependents(ctr, all),
 		})
 	}
 	return out, nil
+}
+
+// dependents lists the containers in all that refer to target by ID or name
+// through a shared network, IPC or PID namespace, --volumes-from or --link.
+func dependents(target container.InspectResponse, all []container.InspectResponse) []string {
+	name := strings.TrimPrefix(target.Name, "/")
+	refersTo := func(s string) bool {
+		s = strings.TrimPrefix(s, "/")
+		return s == name || (len(s) >= 12 && strings.HasPrefix(target.ID, s))
+	}
+	var out []string
+	for _, o := range all {
+		if o.ID == target.ID || o.HostConfig == nil {
+			continue
+		}
+		hc := o.HostConfig
+		var how []string
+		if hc.NetworkMode.IsContainer() && refersTo(hc.NetworkMode.ConnectedContainer()) {
+			how = append(how, "network_mode")
+		}
+		if hc.IpcMode.IsContainer() && refersTo(hc.IpcMode.Container()) {
+			how = append(how, "ipc")
+		}
+		if hc.PidMode.IsContainer() && refersTo(hc.PidMode.Container()) {
+			how = append(how, "pid")
+		}
+		for _, v := range hc.VolumesFrom {
+			if src, _, _ := strings.Cut(v, ":"); refersTo(src) {
+				how = append(how, "volumes_from")
+			}
+		}
+		for _, l := range hc.Links {
+			// "/target:/dependent/alias"
+			if src, _, _ := strings.Cut(l, ":"); refersTo(src) {
+				how = append(how, "link")
+			}
+		}
+		if len(how) > 0 {
+			out = append(out, fmt.Sprintf("%s (%s)", strings.TrimPrefix(o.Name, "/"), strings.Join(how, ", ")))
+		}
+	}
+	return out
 }
 
 var containerIDRE = regexp.MustCompile(`/containers/([0-9a-f]{64})/`)

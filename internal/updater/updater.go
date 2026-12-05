@@ -92,6 +92,13 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) bool {
 
 	log = log.With("target", d.Reference, "digest", d.Digest)
 	log.Info("update available", "reason", d.Reason)
+	if len(c.Dependents) > 0 {
+		// Recreating would leave these pointing at a removed container. We
+		// don't know how to handle that safely yet, so fail loudly.
+		log.Error("cannot update: other containers depend on this one by ID or name",
+			"dependents", strings.Join(c.Dependents, "; "))
+		return false
+	}
 	if u.Config.DryRun {
 		return true
 	}
