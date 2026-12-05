@@ -152,7 +152,9 @@ func Decide(ctx context.Context, reg Registry, cur Current, opts Options) (Decis
 		if err != nil {
 			return Decision{}, fmt.Errorf("read build time of %s: %w", ref, err)
 		}
-		if created.IsZero() {
+		// With a minimum age, an image whose build time is unknown cannot be
+		// shown to be old enough. Without one, it is eligible as it is.
+		if created.IsZero() && opts.MinAge > 0 {
 			tooNew = append(tooNew, c.tag+" (build time unknown)")
 			if c.expand {
 				more, note, err := fallback(ctx, reg, cur, opts, digest)
@@ -166,10 +168,13 @@ func Decide(ctx context.Context, reg Registry, cur Current, opts Options) (Decis
 		// A higher version tag is an upgrade even if it was built earlier
 		// (e.g. a backported patch release). For the running tag and its more
 		// specific tags, an image no newer than the running one ends the search.
-		if !c.retag && !cur.Created.IsZero() && !created.After(cur.Created) {
+		if !c.retag && !created.IsZero() && !cur.Created.IsZero() && !created.After(cur.Created) {
 			return finish(), nil
 		}
 		age := now().Sub(created)
+		if created.IsZero() {
+			age = 0
+		}
 		if age < opts.MinAge {
 			tooNew = append(tooNew, fmt.Sprintf("%s (%s old)", c.tag, age.Round(time.Minute)))
 			if c.expand {
@@ -187,7 +192,7 @@ func Decide(ctx context.Context, reg Registry, cur Current, opts Options) (Decis
 		}
 		return Decision{
 			Action:    Update,
-			Reason:    fmt.Sprintf("%s was built %s ago", c.tag, age.Round(time.Minute)),
+			Reason:    built(c.tag, created, age),
 			Tag:       c.tag,
 			Digest:    digest,
 			Created:   created,
@@ -286,4 +291,11 @@ func fallback(ctx context.Context, reg Registry, cur Current, opts Options, dige
 		}
 	}
 	return out, fmt.Sprintf("%s is %s; looking at older releases of that version line, keeping the %s tag", cur.Tag, anchor.Tag, cur.Tag), nil
+}
+
+func built(tag string, created time.Time, age time.Duration) string {
+	if created.IsZero() {
+		return tag + " has a newer image (build time unknown)"
+	}
+	return fmt.Sprintf("%s was built %s ago", tag, age.Round(time.Minute))
 }

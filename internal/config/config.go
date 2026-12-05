@@ -61,10 +61,10 @@ var ErrHelp = flag.ErrHelp
 // environment variables (e.g. DULLER_MIN_AGE=3d), which win over the config
 // file given by --config or DULLER_CONFIG.
 func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config, error) {
-	c := Config{MinAge: 72 * time.Hour, HealthTimeout: 30 * time.Second}
+	c := Config{HealthTimeout: 30 * time.Second}
 	fs := flag.NewFlagSet("duller", flag.ContinueOnError)
 	fs.SetOutput(usageOut)
-	fs.Var((*duration)(&c.MinAge), "min-age", "minimum time since an image was built before it is deployed (e.g. 72h, 3d)")
+	fs.Var((*duration)(&c.MinAge), "min-age", "minimum time since an image was built before it is deployed, e.g. 72h, 3d (default: none, update as soon as a newer image exists)")
 	fs.BoolVar(&c.All, "all", false, "manage every running container, not only those labeled "+LabelEnable+"=true")
 	fs.BoolVar(&c.DryRun, "dry-run", false, "report what would be updated without changing anything")
 	fs.Var((*duration)(&c.Interval), "interval", "repeat every interval instead of running once (e.g. 6h)")
@@ -79,7 +79,7 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	fs.BoolVar(&c.TelegramDryRun, "telegram-dry-run", false, "on dry runs, also message the updates that would be made")
 	fs.StringVar(&c.ConfigFile, "config", "", "YAML (or JSON) config file; flags and DULLER_* environment variables override it")
 	fs.Usage = func() {
-		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to images at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols)
+		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to newer images, optionally only once those\nimages are at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols)
 		fs.PrintDefaults()
 	}
 

@@ -163,6 +163,27 @@ func TestDecide(t *testing.T) {
 			action: Deferred,
 		},
 		{
+			name: "no min age: unknown build time is fine",
+			reg: fakeRegistry{
+				tags:    map[string]string{"latest": "new"},
+				created: map[string]time.Time{},
+			},
+			cur:       Current{Repo: "nginx", Tag: "latest", Digests: []string{"old"}, Created: daysAgo(10)},
+			minAge:    0,
+			action:    Update,
+			digest:    "new",
+			reference: "nginx:latest",
+		},
+		{
+			name:      "no min age: brand new image is taken",
+			reg:       pg,
+			cur:       Current{Repo: "postgres", Tag: "16", Digests: []string{"d163"}, Created: daysAgo(20)},
+			minAge:    0,
+			action:    Update,
+			digest:    "d164",
+			reference: "postgres:16",
+		},
+		{
 			name: "never moves to an image older than the running one",
 			reg: fakeRegistry{
 				tags:    map[string]string{"latest": "older"},

@@ -3,6 +3,7 @@
 # Unknown keys are an error.
 
 # Minimum time since an image was built before it is deployed (e.g. 72h, 3d, 1w).
+# Unset means no minimum: update as soon as a newer image exists.
 min-age: 3d
 
 # Manage every running container, not only those labeled duller.enable=true.

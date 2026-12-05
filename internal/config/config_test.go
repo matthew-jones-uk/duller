@@ -15,7 +15,7 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.MinAge != 72*time.Hour || c.All || c.DryRun || c.Interval != 0 {
+	if c.MinAge != 0 || c.All || c.DryRun || c.Interval != 0 {
 		t.Errorf("defaults = %+v", c)
 	}
 
