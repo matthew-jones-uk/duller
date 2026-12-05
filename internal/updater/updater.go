@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/matthew-jones-uk/duller/internal/config"
 	"github.com/matthew-jones-uk/duller/internal/docker"
 	"github.com/matthew-jones-uk/duller/internal/policy"
 	"github.com/matthew-jones-uk/duller/internal/registry"
+	"github.com/matthew-jones-uk/duller/internal/version"
 	"github.com/regclient/regclient/types/ref"
 )
 
@@ -26,53 +28,122 @@ type Updater struct {
 	SelfID   string // container duller runs in, skipped; "" on a host
 }
 
-// Run checks every running container once and returns how many failed.
-func (u *Updater) Run(ctx context.Context) (failed int, err error) {
+// State is the outcome for one container.
+type State string
+
+const (
+	UpToDate        State = "up_to_date"
+	Deferred        State = "deferred"         // newer images are younger than min-age
+	UpdateAvailable State = "update_available" // dry run only
+	Skipped         State = "skipped"          // not updated because it would be unsafe (anonymous volumes)
+	Failed          State = "failed"           // check or update failed
+	Updated         State = "updated"
+	RolledBack      State = "rolled_back" // update failed; the old container was restored
+)
+
+// Result describes what happened to one managed container.
+type Result struct {
+	Container string
+	Image     string // image reference before the run
+	State     State
+	Err       error // set for Failed and RolledBack
+
+	ImageCreated time.Time // build time of the image running after the run
+	FromVersion  string    // version of the image before the run, if known
+
+	// Set when an update was found:
+	Target    string    // new image reference
+	ToVersion string    // version of the target image, if known
+	Built     time.Time // build time of the target image
+}
+
+// Report is the outcome of one run.
+type Report struct {
+	Started  time.Time
+	Duration time.Duration
+	Results  []Result // managed containers only
+	Err      error    // the run could not complete
+}
+
+// Failed counts containers that failed or were rolled back.
+func (r Report) Failed() int {
+	n := 0
+	for _, res := range r.Results {
+		if res.State == Failed || res.State == RolledBack {
+			n++
+		}
+	}
+	return n
+}
+
+// OK reports whether the run completed with no failures.
+func (r Report) OK() bool { return r.Err == nil && r.Failed() == 0 }
+
+// Run checks every running container once.
+func (u *Updater) Run(ctx context.Context) (rep Report) {
+	rep.Started = time.Now()
+	defer func() { rep.Duration = time.Since(rep.Started) }()
+
 	containers, err := u.Docker.Running(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("list containers: %w", err)
+		rep.Err = fmt.Errorf("list containers: %w", err)
+		return rep
 	}
 	if u.SelfID != "" && !slices.ContainsFunc(containers, func(c docker.Container) bool { return strings.HasPrefix(c.ID, u.SelfID) }) {
-		return 0, fmt.Errorf("own container %s not found among running containers; refusing to run", u.SelfID)
+		rep.Err = fmt.Errorf("own container %s not found among running containers; refusing to run", u.SelfID)
+		return rep
 	}
 	for _, c := range containers {
 		if ctx.Err() != nil {
-			return failed, ctx.Err()
+			rep.Err = ctx.Err()
+			return rep
 		}
 		if u.SelfID != "" && strings.HasPrefix(c.ID, u.SelfID) {
 			u.Log.Debug("skipping own container", "container", c.Name)
 			continue
 		}
-		if !u.handle(ctx, c) {
-			failed++
+		if res, managed := u.handle(ctx, c); managed {
+			rep.Results = append(rep.Results, res)
 		}
 	}
-	return failed, nil
+	return rep
 }
 
-// handle processes one container and reports whether it went without error.
-func (u *Updater) handle(ctx context.Context, c docker.Container) bool {
+// handle processes one container. It reports false for containers duller
+// does not manage.
+func (u *Updater) handle(ctx context.Context, c docker.Container) (Result, bool) {
 	log := u.Log.With("container", c.Name, "image", c.Image)
+	res := Result{Container: c.Name, Image: c.Image, ImageCreated: c.ImageCreated, FromVersion: c.ImageVersion}
+	fail := func(state State, msg string, err error) (Result, bool) {
+		log.Error(msg, "error", err)
+		res.State, res.Err = state, fmt.Errorf("%s: %w", msg, err)
+		return res, true
+	}
 
 	settings, err := u.Config.ForContainer(c.Labels)
 	if err != nil {
-		log.Error("invalid container labels", "error", err)
-		return false
+		return fail(Failed, "invalid container labels", err)
 	}
 	if !settings.Enabled {
 		log.Debug("not enabled, ignoring")
-		return true
+		return res, false
 	}
 	log.Info("checking container", "min_age", settings.MinAge)
 	if len(c.AnonymousVolumes) > 0 && !settings.KeepVolumes {
 		log.Warn("skipping: anonymous volumes would be replaced with empty ones; set --keep-anonymous-volumes or label "+config.LabelKeepVols+"=true to reattach them",
 			"volumes", strings.Join(c.AnonymousVolumes, ", "))
-		return true
+		res.State = Skipped
+		return res, true
 	}
 	repo, tag, ok := splitImage(c.Image)
 	if !ok {
-		log.Info("skipping: pinned to a digest or image ID")
-		return true
+		log.Info("ignoring: pinned to a digest or image ID")
+		return res, false
+	}
+	if res.FromVersion == "" {
+		if _, ok := version.Parse(tag); ok {
+			res.FromVersion = tag
+		}
 	}
 
 	d, err := policy.Decide(ctx, u.Registry, policy.Current{
@@ -82,8 +153,7 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) bool {
 		Created: c.ImageCreated,
 	}, policy.Options{MinAge: settings.MinAge, Constraint: settings.Constraint})
 	if err != nil {
-		log.Error("check failed", "error", err)
-		return false
+		return fail(Failed, "check failed", err)
 	}
 	if d.Fallback != "" {
 		log.Info("tag has no version; matched it to a version tag", "detail", d.Fallback)
@@ -91,23 +161,28 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) bool {
 	switch d.Action {
 	case policy.UpToDate:
 		log.Info("up to date", "reason", d.Reason)
-		return true
+		res.State = UpToDate
+		return res, true
 	case policy.Deferred:
 		log.Info("deferred: newer images are too new", "reason", d.Reason)
-		return true
+		res.State = Deferred
+		return res, true
 	}
 
+	res.Target, res.Built = d.Reference, d.Created
+	if _, ok := version.Parse(d.Tag); ok {
+		res.ToVersion = d.Tag
+	}
 	log = log.With("target", d.Reference, "digest", d.Digest)
 	log.Info("update available", "reason", d.Reason)
 	if len(c.Dependents) > 0 {
 		// Recreating would leave these pointing at a removed container. We
 		// don't know how to handle that safely yet, so fail loudly.
-		log.Error("cannot update: other containers depend on this one by ID or name",
-			"dependents", strings.Join(c.Dependents, "; "))
-		return false
+		return fail(Failed, "cannot update", fmt.Errorf("other containers depend on this one by ID or name: %s", strings.Join(c.Dependents, "; ")))
 	}
 	if u.Config.DryRun {
-		return true
+		res.State = UpdateAvailable
+		return res, true
 	}
 
 	opts := docker.UpdateOptions{
@@ -124,14 +199,14 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) bool {
 	if err := u.Docker.Update(ctx, c.ID, opts); err != nil {
 		var rb *docker.ErrRolledBack
 		if errors.As(err, &rb) {
-			log.Error("update failed, old container restored", "error", rb.Cause)
-		} else {
-			log.Error("update failed", "error", err)
+			return fail(RolledBack, "update failed, old container restored", rb.Cause)
 		}
-		return false
+		return fail(Failed, "update failed", err)
 	}
 	log.Info("updated")
-	return true
+	res.State = Updated
+	res.ImageCreated = d.Created
+	return res, true
 }
 
 // splitImage splits an image reference into repository and tag, defaulting

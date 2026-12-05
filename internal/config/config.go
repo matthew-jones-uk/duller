@@ -33,7 +33,17 @@ type Config struct {
 	HealthTimeout time.Duration
 	LogFormat     string
 	LogLevel      string
+
+	MetricsAddr string // serve /metrics here; requires Interval
+	MetricsFile string // write metrics here after each run
+
+	TelegramToken  string // from DULLER_TELEGRAM_TOKEN only, to keep it out of ps
+	TelegramChatID string
+	TelegramDryRun bool // also message would-be updates on dry runs
 }
+
+// Telegram reports whether Telegram messages are configured.
+func (c Config) Telegram() bool { return c.TelegramToken != "" }
 
 // ErrHelp is returned when -h or --help was given.
 var ErrHelp = flag.ErrHelp
@@ -53,6 +63,10 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	fs.Var((*duration)(&c.HealthTimeout), "health-timeout", "how long a new container must stay running, or has to become healthy")
 	fs.StringVar(&c.LogFormat, "log-format", "text", "log format: text or json")
 	fs.StringVar(&c.LogLevel, "log-level", "info", "log level: debug, info, warn or error")
+	fs.StringVar(&c.MetricsAddr, "metrics-addr", "", "serve Prometheus metrics at http://<addr>/metrics, e.g. :9090 (requires --interval)")
+	fs.StringVar(&c.MetricsFile, "metrics-file", "", "write Prometheus metrics to this file after each run, for node_exporter's textfile collector")
+	fs.StringVar(&c.TelegramChatID, "telegram-chat-id", "", "Telegram chat to message about updates and failures (the bot token is read from DULLER_TELEGRAM_TOKEN)")
+	fs.BoolVar(&c.TelegramDryRun, "telegram-dry-run", false, "on dry runs, also message the updates that would be made")
 	fs.Usage = func() {
 		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to images at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols)
 		fs.PrintDefaults()
@@ -81,6 +95,13 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	}
 	if c.MinAge < 0 || c.Interval < 0 || c.HealthTimeout < 0 {
 		return Config{}, fmt.Errorf("durations must not be negative")
+	}
+	if c.MetricsAddr != "" && c.Interval == 0 {
+		return Config{}, fmt.Errorf("--metrics-addr needs --interval: a single run exits before it can be scraped (use --metrics-file instead)")
+	}
+	c.TelegramToken = getenv("DULLER_TELEGRAM_TOKEN")
+	if (c.TelegramToken == "") != (c.TelegramChatID == "") {
+		return Config{}, fmt.Errorf("Telegram needs both DULLER_TELEGRAM_TOKEN and --telegram-chat-id (DULLER_TELEGRAM_CHAT_ID)")
 	}
 	return c, nil
 }

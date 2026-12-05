@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/matthew-jones-uk/duller/internal/config"
 	"github.com/matthew-jones-uk/duller/internal/docker"
+	"github.com/matthew-jones-uk/duller/internal/metrics"
 	"github.com/matthew-jones-uk/duller/internal/registry"
+	"github.com/matthew-jones-uk/duller/internal/telegram"
 	"github.com/matthew-jones-uk/duller/internal/updater"
 )
 
@@ -48,25 +51,56 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var tg *telegram.Client
+	if cfg.Telegram() {
+		tg = &telegram.Client{Token: cfg.TelegramToken, ChatID: cfg.TelegramChatID}
+	}
+	notify := func(text string) {
+		if tg == nil || text == "" {
+			return
+		}
+		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := tg.Send(sendCtx, text); err != nil {
+			log.Error("telegram message not sent", "error", err)
+		}
+	}
+	startupFailed := func(msg string, err error) int {
+		log.Error(msg, "error", err)
+		notify(telegram.StartupFailure(fmt.Errorf("%s: %w", msg, err)))
+		return exitConfig
+	}
+
 	dc, err := docker.New(log)
 	if err != nil {
-		log.Error("connect to Docker", "error", err)
-		return exitConfig
+		return startupFailed("connect to Docker", err)
 	}
 	defer dc.Close()
 	platform, err := dc.Platform(ctx)
 	if err != nil {
-		log.Error("connect to Docker", "error", err)
-		return exitConfig
+		return startupFailed("connect to Docker", err)
 	}
 
 	self, err := docker.SelfID()
 	if err != nil {
-		log.Error("find own container", "error", err)
-		return exitConfig
+		return startupFailed("find own container", err)
 	}
 	if self != "" {
 		log.Info("running in a container; it will be skipped", "id", self)
+	}
+
+	m := metrics.New()
+	if cfg.MetricsAddr != "" {
+		ln, err := net.Listen("tcp", cfg.MetricsAddr)
+		if err != nil {
+			return startupFailed("serve metrics", err)
+		}
+		log.Info("serving metrics", "addr", ln.Addr().String()+"/metrics")
+		go func() {
+			if err := m.Serve(ctx, ln); err != nil {
+				log.Error("metrics server stopped", "error", err)
+			}
+		}()
 	}
 
 	u := &updater.Updater{
@@ -77,21 +111,31 @@ func run() int {
 		Log:      log,
 		SelfID:   self,
 	}
-	log.Info("starting", "platform", platform, "min_age", cfg.MinAge, "all", cfg.All, "dry_run", cfg.DryRun, "interval", cfg.Interval)
+	log.Info("starting", "platform", platform, "min_age", cfg.MinAge, "all", cfg.All, "dry_run", cfg.DryRun,
+		"interval", cfg.Interval, "telegram", tg != nil)
 
 	for {
-		failed, err := u.Run(ctx)
-		switch {
-		case ctx.Err() != nil:
+		rep := u.Run(ctx)
+		if ctx.Err() != nil {
 			log.Info("interrupted")
 			return exitOK
-		case err != nil:
-			log.Error("run failed", "error", err)
-		default:
-			log.Info("run finished", "failed", failed)
 		}
+		if rep.Err != nil {
+			log.Error("run failed", "error", rep.Err)
+		} else {
+			log.Info("run finished", "managed", len(rep.Results), "failed", rep.Failed(), "duration", rep.Duration.Round(time.Millisecond))
+		}
+
+		m.Record(rep)
+		if cfg.MetricsFile != "" {
+			if err := m.WriteFile(cfg.MetricsFile); err != nil {
+				log.Error("write metrics file", "error", err)
+			}
+		}
+		notify(telegram.Message(rep, cfg.DryRun && cfg.TelegramDryRun, time.Now()))
+
 		if cfg.Interval == 0 {
-			if err != nil || failed > 0 {
+			if !rep.OK() {
 				return exitFailed
 			}
 			return exitOK

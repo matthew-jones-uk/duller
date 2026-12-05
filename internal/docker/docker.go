@@ -74,6 +74,7 @@ type Container struct {
 	ImageID      string
 	ImageDigests []string  // "sha256:..." digests the image is known by in registries
 	ImageCreated time.Time // zero if unknown
+	ImageVersion string    // org.opencontainers.image.version label of the image, if set
 
 	// AnonymousVolumes are the paths of anonymous volumes, which a plain
 	// recreate would replace with empty ones.
@@ -116,6 +117,10 @@ func (c *Client) Running(ctx context.Context) ([]Container, error) {
 			}
 		}
 		created, _ := time.Parse(time.RFC3339Nano, img.Created)
+		var imgVersion string
+		if img.Config != nil {
+			imgVersion = img.Config.Labels["org.opencontainers.image.version"]
+		}
 		var anon []string
 		for _, m := range anonymousVolumes(ctr) {
 			anon = append(anon, m.Target)
@@ -128,6 +133,7 @@ func (c *Client) Running(ctx context.Context) ([]Container, error) {
 			ImageID:      img.ID,
 			ImageDigests: digests,
 			ImageCreated: created,
+			ImageVersion: imgVersion,
 
 			AnonymousVolumes: anon,
 			Dependents:       dependents(ctr, all),

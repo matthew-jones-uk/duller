@@ -42,6 +42,24 @@ func TestLoad(t *testing.T) {
 	if _, err := Load(nil, env(map[string]string{"DULLER_MIN_AGE": "x"}), io.Discard); err == nil {
 		t.Error("bad env value should fail")
 	}
+
+	if _, err := Load([]string{"--metrics-addr", ":9090"}, env(nil), io.Discard); err == nil {
+		t.Error("--metrics-addr without --interval should fail")
+	}
+	if _, err := Load([]string{"--metrics-addr", ":9090", "--interval", "6h"}, env(nil), io.Discard); err != nil {
+		t.Errorf("--metrics-addr with --interval: %v", err)
+	}
+
+	if _, err := Load(nil, env(map[string]string{"DULLER_TELEGRAM_TOKEN": "t"}), io.Discard); err == nil {
+		t.Error("token without chat ID should fail")
+	}
+	if _, err := Load([]string{"--telegram-chat-id", "42"}, env(nil), io.Discard); err == nil {
+		t.Error("chat ID without token should fail")
+	}
+	c, err = Load(nil, env(map[string]string{"DULLER_TELEGRAM_TOKEN": "t", "DULLER_TELEGRAM_CHAT_ID": "42"}), io.Discard)
+	if err != nil || !c.Telegram() || c.TelegramChatID != "42" {
+		t.Errorf("telegram from env: %+v %v", c, err)
+	}
 }
 
 func TestForContainer(t *testing.T) {
