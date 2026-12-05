@@ -100,3 +100,32 @@ func TestForContainer(t *testing.T) {
 		}
 	}
 }
+
+func TestRollbackSetting(t *testing.T) {
+	c, err := Load(nil, env(nil), io.Discard)
+	if err != nil || !c.Rollback {
+		t.Fatalf("rollback should default to on: %+v %v", c, err)
+	}
+	if s, _ := c.ForContainer("x", nil); !s.Rollback {
+		t.Error("container should inherit rollback on")
+	}
+	if s, _ := c.ForContainer("x", map[string]string{LabelRollback: "false"}); s.Rollback {
+		t.Error("label should turn rollback off")
+	}
+	if _, err := c.ForContainer("x", map[string]string{LabelRollback: "nope"}); err == nil {
+		t.Error("invalid rollback label should fail")
+	}
+
+	c, err = Load([]string{"--rollback=false"}, env(nil), io.Discard)
+	if err != nil || c.Rollback {
+		t.Fatalf("--rollback=false: %+v %v", c, err)
+	}
+	if s, _ := c.ForContainer("x", map[string]string{LabelRollback: "true"}); !s.Rollback {
+		t.Error("label should turn rollback back on")
+	}
+
+	c, err = Load(nil, env(map[string]string{"DULLER_ROLLBACK": "false"}), io.Discard)
+	if err != nil || c.Rollback {
+		t.Errorf("DULLER_ROLLBACK=false: %+v %v", c, err)
+	}
+}

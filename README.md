@@ -147,6 +147,7 @@ Durations accept Go syntax (`90m`, `72h`) plus days and weeks (`3d`, `1.5d`, `2w
 | `--interval` | none | Repeat every interval instead of running once. |
 | `--cleanup` | `false` | Remove the old image after a successful update. |
 | `--keep-anonymous-volumes` | `false` | Update containers that have anonymous volumes, reattaching those volumes. Without it, such containers are skipped. See [anonymous volumes](#anonymous-volumes). |
+| `--rollback` | `true` | Restore the old container if the new one fails to start or become healthy. With `--rollback=false`, the new container is left in place. See [Disabling rollback](#disabling-rollback). |
 | `--health-timeout` | `30s` | How long a new container has to become healthy, or, without a healthcheck, must stay running. |
 | `--log-format` | `text` | `text` or `json`. |
 | `--log-level` | `info` | `debug`, `info`, `warn` or `error`. `debug` also lists the containers being ignored. |
@@ -165,6 +166,7 @@ The Telegram bot token has no flag, so it never shows up in `ps`. Set it with `D
 | `duller.min-age` | Overrides the global minimum age for this container, e.g. `7d`. |
 | `duller.constraint` | Which versions are allowed, e.g. `">=16.2 <18"`. Defaults to the current major version. See [Version scope](#version-scope). |
 | `duller.keep-anonymous-volumes` | `true` or `false`; overrides `--keep-anonymous-volumes` for this container. |
+| `duller.rollback` | `true` or `false`; overrides `--rollback` for this container. |
 
 An invalid label value makes that container fail with an error naming the label.
 
@@ -176,7 +178,7 @@ The file uses the same names as the flags. Unknown keys and invalid values stop 
 min-age: 3d
 all: false
 interval: 6h
-# dry-run, cleanup, keep-anonymous-volumes, health-timeout, log-format, log-level
+# dry-run, cleanup, keep-anonymous-volumes, rollback, health-timeout, log-format, log-level
 
 metrics:
   addr: ":9090"
@@ -255,6 +257,20 @@ An image's age comes from its build time, read from the image config's `created`
 3. Rename the old container to `<name>-duller-old-<unix time>` and stop it.
 4. Create and start the new container under the original name, then wait up to `--health-timeout` for it to become healthy (or, without a healthcheck, to stay running).
 5. On success, remove the old container (and its image, with `--cleanup`). On failure, remove the new container, rename the old one back and start it.
+
+### Disabling rollback
+
+With `--rollback=false` (or `rollback: false` in the config file, or the label `duller.rollback=false` on one container), a new container that fails to start or become healthy is left in place so you can inspect it, for example with `docker logs`. The old container is kept, stopped, as `<name>-duller-old-<unix time>`. To go back to it, remove the new container, rename the old one back and start it.
+
+Failures before the new container exists (stopping the old one, creating the new one) still restore the old container, since otherwise nothing would be running.
+
+A failure without rollback still counts as `failed` in the metrics (`duller_container_state` and `duller_updates_total{result="failed"}`), and sends a Telegram message saying what was left behind:
+
+```
+❌ web (app:1): update failed: rollback disabled: new container left in place, old container kept stopped as web-duller-old-1764901234: new container is unhealthy
+```
+
+### Recreated containers
 
 A recreated container is a new container. Anything written inside it rather than to a volume or bind mount is lost, along with its `docker logs` history. duller writes no labels or other metadata to containers.
 

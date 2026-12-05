@@ -230,6 +230,11 @@ type UpdateOptions struct {
 	// KeepVolumes reattaches the old container's anonymous volumes. Without
 	// it, Update refuses containers that have any.
 	KeepVolumes bool
+	// NoRollback leaves a new container that fails to start or become
+	// healthy in place, keeping the old one stopped under its backup name,
+	// instead of restoring the old one. Failures before the new container
+	// exists still restore the old one, since nothing else would be running.
+	NoRollback bool
 }
 
 // ErrRolledBack wraps the cause of a failed update after the old container
@@ -238,6 +243,18 @@ type ErrRolledBack struct{ Cause error }
 
 func (e *ErrRolledBack) Error() string { return "rolled back: " + e.Cause.Error() }
 func (e *ErrRolledBack) Unwrap() error { return e.Cause }
+
+// ErrNotRolledBack wraps the cause of a failed update that was left in place
+// because rollback is disabled.
+type ErrNotRolledBack struct {
+	Cause  error
+	Backup string // name the old, stopped container is kept under
+}
+
+func (e *ErrNotRolledBack) Error() string {
+	return fmt.Sprintf("rollback disabled: new container left in place, old container kept stopped as %s: %v", e.Backup, e.Cause)
+}
+func (e *ErrNotRolledBack) Unwrap() error { return e.Cause }
 
 // Update pulls a new image and recreates the container on it with the same
 // configuration. If the new container fails to start, it is removed and the
@@ -292,15 +309,15 @@ func (c *Client) Update(ctx context.Context, id string, opts UpdateOptions) erro
 	newID := created.ID
 	for netName, ep := range extraNets {
 		if err := c.api.NetworkConnect(ctx, netName, newID, ep); err != nil {
-			return c.rollback(ctx, log, id, name, newID, fmt.Errorf("connect network %s: %w", netName, err))
+			return c.failNew(ctx, log, id, name, backup, newID, fmt.Errorf("connect network %s: %w", netName, err), opts.NoRollback)
 		}
 	}
 	log.Info("starting new container", "image", opts.Reference, "digest", opts.Pull)
 	if err := c.api.ContainerStart(ctx, newID, container.StartOptions{}); err != nil {
-		return c.rollback(ctx, log, id, name, newID, fmt.Errorf("start: %w", err))
+		return c.failNew(ctx, log, id, name, backup, newID, fmt.Errorf("start: %w", err), opts.NoRollback)
 	}
 	if err := c.waitHealthy(ctx, newID, opts.HealthTimeout); err != nil {
-		return c.rollback(ctx, log, id, name, newID, err)
+		return c.failNew(ctx, log, id, name, backup, newID, err, opts.NoRollback)
 	}
 
 	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{}); err != nil {
@@ -334,6 +351,16 @@ func (c *Client) pull(ctx context.Context, opts UpdateOptions) error {
 	defer rc.Close()
 	// The pull runs while the progress stream is read; errors appear in it.
 	return readPullStream(rc)
+}
+
+// failNew handles a failure once the new container exists: roll back, or,
+// with noRollback, leave everything as it is.
+func (c *Client) failNew(ctx context.Context, log *slog.Logger, oldID, name, backup, newID string, cause error, noRollback bool) error {
+	if noRollback {
+		log.Error("update failed; rollback disabled, leaving the new container in place", "error", cause, "old_container", backup)
+		return &ErrNotRolledBack{Cause: cause, Backup: backup}
+	}
+	return c.rollback(ctx, log, oldID, name, newID, cause)
 }
 
 // rollback removes the new container (if any) and restores the old one.

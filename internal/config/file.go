@@ -31,6 +31,7 @@ type fileConfig struct {
 	Interval      *scalar `yaml:"interval"`
 	Cleanup       *scalar `yaml:"cleanup"`
 	KeepVolumes   *scalar `yaml:"keep-anonymous-volumes"`
+	Rollback      *scalar `yaml:"rollback"`
 	HealthTimeout *scalar `yaml:"health-timeout"`
 	LogFormat     *scalar `yaml:"log-format"`
 	LogLevel      *scalar `yaml:"log-level"`
@@ -56,6 +57,7 @@ type containerFile struct {
 	MinAge      *scalar `yaml:"min-age"`
 	Constraint  *scalar `yaml:"constraint"`
 	KeepVolumes *scalar `yaml:"keep-anonymous-volumes"`
+	Rollback    *scalar `yaml:"rollback"`
 }
 
 // flagValues maps flag names to the values set in the file.
@@ -67,6 +69,7 @@ func (f *fileConfig) flagValues() map[string]*scalar {
 		"interval":               f.Interval,
 		"cleanup":                f.Cleanup,
 		"keep-anonymous-volumes": f.KeepVolumes,
+		"rollback":               f.Rollback,
 		"health-timeout":         f.HealthTimeout,
 		"log-format":             f.LogFormat,
 		"log-level":              f.LogLevel,
@@ -86,6 +89,7 @@ func (cf containerFile) labels() map[string]string {
 		LabelMinAge:     cf.MinAge,
 		LabelConstraint: cf.Constraint,
 		LabelKeepVols:   cf.KeepVolumes,
+		LabelRollback:   cf.Rollback,
 	} {
 		if v != nil {
 			out[label] = string(*v)

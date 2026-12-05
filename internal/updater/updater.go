@@ -191,6 +191,7 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) (Result, bool)
 		HealthTimeout:  u.Config.HealthTimeout,
 		RemoveOldImage: u.Config.Cleanup,
 		KeepVolumes:    settings.KeepVolumes,
+		NoRollback:     !settings.Rollback,
 	}
 	if r, err := ref.New(repo); err == nil {
 		opts.ServerAddress = r.Registry

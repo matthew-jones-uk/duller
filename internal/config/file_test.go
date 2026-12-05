@@ -151,3 +151,20 @@ func TestConfigFileErrors(t *testing.T) {
 		t.Errorf("empty file: %v", err)
 	}
 }
+
+func TestConfigFileRollback(t *testing.T) {
+	path := writeConfig(t, "rollback: false\ncontainers:\n  db:\n    rollback: true\n")
+	c, err := Load([]string{"--config", path}, env(nil), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Rollback {
+		t.Error("rollback: false in the file not applied")
+	}
+	if db, _ := c.ForContainer("db", nil); !db.Rollback {
+		t.Error("containers.db.rollback: true not applied")
+	}
+	if web, _ := c.ForContainer("web", nil); web.Rollback {
+		t.Error("web should inherit rollback: false")
+	}
+}

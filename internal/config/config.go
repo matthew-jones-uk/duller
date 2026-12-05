@@ -24,6 +24,7 @@ const (
 	LabelMinAge     = "duller.min-age"
 	LabelConstraint = "duller.constraint"
 	LabelKeepVols   = "duller.keep-anonymous-volumes"
+	LabelRollback   = "duller.rollback"
 )
 
 // Config holds the global settings.
@@ -34,6 +35,7 @@ type Config struct {
 	Interval      time.Duration
 	Cleanup       bool
 	KeepVolumes   bool
+	Rollback      bool
 	HealthTimeout time.Duration
 	LogFormat     string
 	LogLevel      string
@@ -61,7 +63,7 @@ var ErrHelp = flag.ErrHelp
 // environment variables (e.g. DULLER_MIN_AGE=3d), which win over the config
 // file given by --config or DULLER_CONFIG.
 func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config, error) {
-	c := Config{HealthTimeout: 30 * time.Second}
+	c := Config{HealthTimeout: 30 * time.Second, Rollback: true}
 	fs := flag.NewFlagSet("duller", flag.ContinueOnError)
 	fs.SetOutput(usageOut)
 	fs.Var((*duration)(&c.MinAge), "min-age", "minimum time since an image was built before it is deployed, e.g. 72h, 3d (default: none, update as soon as a newer image exists)")
@@ -70,6 +72,7 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	fs.Var((*duration)(&c.Interval), "interval", "repeat every interval instead of running once (e.g. 6h)")
 	fs.BoolVar(&c.Cleanup, "cleanup", false, "remove the old image after a successful update")
 	fs.BoolVar(&c.KeepVolumes, "keep-anonymous-volumes", false, "update containers with anonymous volumes, reattaching those volumes to the new container (otherwise such containers are skipped)")
+	fs.BoolVar(&c.Rollback, "rollback", true, "restore the old container if the new one fails to start or become healthy; with --rollback=false the new container is left in place and the old one kept stopped")
 	fs.Var((*duration)(&c.HealthTimeout), "health-timeout", "how long a new container must stay running, or has to become healthy")
 	fs.StringVar(&c.LogFormat, "log-format", "text", "log format: text or json")
 	fs.StringVar(&c.LogLevel, "log-level", "info", "log level: debug, info, warn or error")
@@ -79,7 +82,7 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	fs.BoolVar(&c.TelegramDryRun, "telegram-dry-run", false, "on dry runs, also message the updates that would be made")
 	fs.StringVar(&c.ConfigFile, "config", "", "YAML (or JSON) config file; flags and DULLER_* environment variables override it")
 	fs.Usage = func() {
-		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to newer images, optionally only once those\nimages are at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols)
+		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to newer images, optionally only once those\nimages are at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n  %s=true|false   override --rollback\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols, LabelRollback)
 		fs.PrintDefaults()
 	}
 
@@ -161,13 +164,14 @@ type Container struct {
 	MinAge      time.Duration
 	Constraint  *version.Constraint // nil means the default scope
 	KeepVolumes bool
+	Rollback    bool
 }
 
 // ForContainer works out the settings for the container called name: the
 // global settings, then its entry in the config file, then its labels.
 // An explicit enable=false opts out even with --all.
 func (c Config) ForContainer(name string, labels map[string]string) (Container, error) {
-	out := Container{Enabled: c.All, MinAge: c.MinAge, KeepVolumes: c.KeepVolumes}
+	out := Container{Enabled: c.All, MinAge: c.MinAge, KeepVolumes: c.KeepVolumes, Rollback: c.Rollback}
 	if fileLabels, ok := c.containers[name]; ok {
 		if err := applyLabels(&out, fileLabels, "config file: containers."+name); err != nil {
 			return out, err
@@ -201,6 +205,13 @@ func applyLabels(out *Container, labels map[string]string, source string) error 
 			return wrap(LabelKeepVols, err)
 		}
 		out.KeepVolumes = b
+	}
+	if v, ok := labels[LabelRollback]; ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return wrap(LabelRollback, err)
+		}
+		out.Rollback = b
 	}
 	if v, ok := labels[LabelMinAge]; ok {
 		if err := (*duration)(&out.MinAge).Set(v); err != nil {
