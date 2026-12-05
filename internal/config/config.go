@@ -75,7 +75,7 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	fs.StringVar(&c.LogLevel, "log-level", "info", "log level: debug, info, warn or error")
 	fs.StringVar(&c.MetricsAddr, "metrics-addr", "", "serve Prometheus metrics at http://<addr>/metrics, e.g. :9090 (requires --interval)")
 	fs.StringVar(&c.MetricsFile, "metrics-file", "", "write Prometheus metrics to this file after each run, for node_exporter's textfile collector")
-	fs.StringVar(&c.TelegramChatID, "telegram-chat-id", "", "Telegram chat to message about updates and failures (the bot token is read from DULLER_TELEGRAM_TOKEN)")
+	fs.StringVar(&c.TelegramChatID, "telegram-chat-id", "", "Telegram chat to message about updates and failures (the bot token comes from DULLER_TELEGRAM_TOKEN or telegram.token in the config file)")
 	fs.BoolVar(&c.TelegramDryRun, "telegram-dry-run", false, "on dry runs, also message the updates that would be made")
 	fs.StringVar(&c.ConfigFile, "config", "", "YAML (or JSON) config file; flags and DULLER_* environment variables override it")
 	fs.Usage = func() {
