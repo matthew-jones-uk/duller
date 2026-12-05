@@ -58,6 +58,7 @@ type containerFile struct {
 	Constraint  *scalar `yaml:"constraint"`
 	KeepVolumes *scalar `yaml:"keep-anonymous-volumes"`
 	Rollback    *scalar `yaml:"rollback"`
+	TagScheme   *scalar `yaml:"tag-scheme"`
 }
 
 // flagValues maps flag names to the values set in the file.
@@ -90,6 +91,7 @@ func (cf containerFile) labels() map[string]string {
 		LabelConstraint: cf.Constraint,
 		LabelKeepVols:   cf.KeepVolumes,
 		LabelRollback:   cf.Rollback,
+		LabelTagScheme:  cf.TagScheme,
 	} {
 		if v != nil {
 			out[label] = string(*v)

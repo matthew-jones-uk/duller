@@ -56,36 +56,6 @@ func TestCompare(t *testing.T) {
 	}
 }
 
-func TestIsParentOf(t *testing.T) {
-	v16, _ := Parse("16")
-	v162, _ := Parse("16.2")
-	v1621, _ := Parse("16.2.1")
-	v17, _ := Parse("17.0")
-	if !v16.IsParentOf(v162) || !v16.IsParentOf(v1621) || !v162.IsParentOf(v1621) {
-		t.Error("expected parent relationships")
-	}
-	if v16.IsParentOf(v16) || v16.IsParentOf(v17) || v162.IsParentOf(v16) {
-		t.Error("unexpected parent relationship")
-	}
-}
-
-func TestSortDesc(t *testing.T) {
-	var vs []Version
-	for _, tag := range []string{"16.2", "16.10", "16.2.1", "16"} {
-		v, _ := Parse(tag)
-		vs = append(vs, v)
-	}
-	SortDesc(vs)
-	var got []string
-	for _, v := range vs {
-		got = append(got, v.Tag)
-	}
-	want := []string{"16.10", "16.2.1", "16.2", "16"}
-	if !slices.Equal(got, want) {
-		t.Errorf("SortDesc = %v, want %v", got, want)
-	}
-}
-
 func TestConstraint(t *testing.T) {
 	major := MajorConstraint(16)
 	if !major.Allows([]int{16}) || !major.Allows([]int{16, 9, 9}) || major.Allows([]int{17}) || major.Allows([]int{15, 9}) {

@@ -3,8 +3,10 @@
 package policy
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -37,7 +39,10 @@ type Options struct {
 	// Constraint overrides the default scope (same major version) for
 	// version-like tags. Nil means the default.
 	Constraint *version.Constraint
-	Now        func() time.Time
+	// Scheme forces a tag scheme by name (see version.Schemes); "" picks
+	// automatically.
+	Scheme string
+	Now    func() time.Time
 }
 
 // Action is the outcome of a decision.
@@ -77,7 +82,12 @@ type Decision struct {
 
 // Limits on registry lookups for the version-tag fallback.
 const (
-	maxAnchorProbes = 20 // version tags checked to find which one a floating tag is
+	maxAnchorProbes = 30 // version tags checked, in all, to find which one a floating tag is
+	headsPerGroup   = 3  // newest tags checked per release line…
+	// …plus every build of the line's newest version, up to this many, since
+	// build counters can restart (one linuxserver image's latest was
+	// 4.0.20.3014-ls7 while older builds of it were numbered ls325-ls329).
+	maxNewestBuilds = 15
 	maxFallbacks    = 30 // older version tags considered after that
 )
 
@@ -205,8 +215,15 @@ func Decide(ctx context.Context, reg Registry, cur Current, opts Options) (Decis
 
 func candidates(ctx context.Context, reg Registry, cur Current, opts Options) ([]candidate, error) {
 	own := candidate{tag: cur.Tag}
-	v, ok := version.Parse(cur.Tag)
-	if !ok {
+	var scheme *version.Scheme
+	var v version.Tag
+	for _, sch := range version.SchemesFor(cur.Repo, opts.Scheme) {
+		if t, ok := sch.Parse(cur.Tag); ok {
+			scheme, v = sch, t
+			break
+		}
+	}
+	if scheme == nil {
 		own.expand = true
 		return []candidate{own}, nil
 	}
@@ -219,78 +236,128 @@ func candidates(ctx context.Context, reg Registry, cur Current, opts Options) ([
 	if err != nil {
 		return nil, fmt.Errorf("list tags of %s: %w", cur.Repo, err)
 	}
-	var higher, children []version.Version
+	var higher, children []version.Tag
 	for _, t := range tags {
-		o, ok := version.Parse(t)
-		if !ok || !v.SameFamily(o) || !scope.Allows(o.Parts) {
+		o, ok := scheme.Parse(t)
+		if !ok || !scope.Allows(o.Parts) {
 			continue
 		}
 		switch {
 		case v.IsParentOf(o):
 			children = append(children, o)
-		case len(o.Parts) == len(v.Parts) && version.Compare(o.Parts, v.Parts) > 0:
+		case o.Group() == v.Group() && version.CompareTags(o, v) > 0:
 			higher = append(higher, o)
 		}
 	}
-	version.SortDesc(higher)
-	version.SortDesc(children)
+	version.SortTagsDesc(higher)
+	version.SortTagsDesc(children)
 
 	out := make([]candidate, 0, len(higher)+1+len(children))
 	for _, o := range higher {
-		out = append(out, candidate{tag: o.Tag, retag: true})
+		out = append(out, candidate{tag: o.Name, retag: true})
 	}
 	out = append(out, own)
 	for _, o := range children {
-		out = append(out, candidate{tag: o.Tag})
+		out = append(out, candidate{tag: o.Name})
 	}
 	return out, nil
 }
 
-// fallback finds older releases for a tag without a version whose current
-// image (digest) is too new. It matches the tag to the version tag sharing
-// its digest, then returns lower versions of the same shape and variant,
-// newest first, as candidates that keep the running tag. The note describes
-// what was found, for logging.
+// fallback finds older releases for a tag without a version (latest, stable)
+// whose current image (digest) is too new.
+//
+// It reads the repository's tags with each tag scheme in turn (see
+// version.SchemesFor), groups them into release lines, and checks the newest
+// few tags of each line, biggest lines first, for one with the same digest:
+// that is the release the tag points to. The older releases in that line,
+// newest first, become candidates that keep the running tag. The note
+// describes what was found, for logging.
 func fallback(ctx context.Context, reg Registry, cur Current, opts Options, digest string) ([]candidate, string, error) {
 	tags, err := reg.Tags(ctx, cur.Repo)
 	if err != nil {
 		return nil, "", fmt.Errorf("list tags of %s: %w", cur.Repo, err)
 	}
-	var versions []version.Version
-	for _, t := range tags {
-		if v, ok := version.Parse(t); ok && (opts.Constraint == nil || opts.Constraint.Allows(v.Parts)) {
-			versions = append(versions, v)
-		}
-	}
-	version.SortDesc(versions)
 
-	var anchor *version.Version
-	for i := range min(len(versions), maxAnchorProbes) {
-		ref := cur.Repo + ":" + versions[i].Tag
-		d, err := reg.Digest(ctx, ref)
-		if err != nil {
-			return nil, "", fmt.Errorf("resolve %s: %w", ref, err)
+	probes := 0
+	var tried []string
+	for _, sch := range version.SchemesFor(cur.Repo, opts.Scheme) {
+		groups := map[string][]version.Tag{}
+		for _, t := range tags {
+			if v, ok := sch.Parse(t); ok && (opts.Constraint == nil || opts.Constraint.Allows(v.Parts)) {
+				groups[v.Group()] = append(groups[v.Group()], v)
+			}
 		}
-		if d == digest {
-			anchor = &versions[i]
+		if len(groups) == 0 {
+			continue
+		}
+		// Biggest groups first: the main release line has the most tags,
+		// one-off and junk tags (commit IDs, bare build numbers) the fewest.
+		keys := slices.Collect(maps.Keys(groups))
+		for _, k := range keys {
+			version.SortTagsDesc(groups[k])
+		}
+		slices.SortFunc(keys, func(a, b string) int {
+			if c := cmp.Compare(len(groups[b]), len(groups[a])); c != 0 {
+				return c
+			}
+			return version.CompareTags(groups[b][0], groups[a][0])
+		})
+
+		checked := 0
+		for _, k := range keys {
+			for _, head := range heads(groups[k]) {
+				if probes == maxAnchorProbes {
+					break
+				}
+				ref := cur.Repo + ":" + head.Name
+				d, err := reg.Digest(ctx, ref)
+				if err != nil {
+					return nil, "", fmt.Errorf("resolve %s: %w", ref, err)
+				}
+				probes++
+				checked++
+				if d != digest {
+					continue
+				}
+				var out []candidate
+				for _, v := range groups[k] {
+					if len(out) == maxFallbacks {
+						break
+					}
+					if version.CompareTags(v, head) < 0 {
+						out = append(out, candidate{tag: v.Name})
+					}
+				}
+				line := ""
+				if head.Line != "" {
+					line = ", line " + head.Line
+				}
+				return out, fmt.Sprintf("%s is %s (%s scheme%s); looking at older releases of that line, keeping the %s tag",
+					cur.Tag, head.Name, sch.Name, line, cur.Tag), nil
+			}
+		}
+		tried = append(tried, fmt.Sprintf("%s: %d", sch.Name, checked))
+	}
+	if len(tried) == 0 {
+		return nil, "no version tags in this repository, so older releases cannot be found", nil
+	}
+	return nil, fmt.Sprintf("none of the version tags checked matches the current %s image (%s), so older releases cannot be found",
+		cur.Tag, strings.Join(tried, ", ")), nil
+}
+
+// heads picks the tags of a release line (sorted newest first) to compare
+// with the floating tag: the newest few, and every build of the newest version.
+func heads(group []version.Tag) []version.Tag {
+	var out []version.Tag
+	for i, t := range group {
+		sameVersion := version.Compare(t.Parts, group[0].Parts) == 0
+		if i < headsPerGroup || (sameVersion && i < maxNewestBuilds) {
+			out = append(out, t)
+		} else if !sameVersion {
 			break
 		}
 	}
-	if anchor == nil {
-		return nil, fmt.Sprintf("no version tag matches the current %s image (checked the %d highest), so older releases cannot be found",
-			cur.Tag, min(len(versions), maxAnchorProbes)), nil
-	}
-
-	var out []candidate
-	for _, v := range versions {
-		if len(out) == maxFallbacks {
-			break
-		}
-		if anchor.SameFamily(v) && len(v.Parts) == len(anchor.Parts) && version.Compare(v.Parts, anchor.Parts) < 0 {
-			out = append(out, candidate{tag: v.Tag})
-		}
-	}
-	return out, fmt.Sprintf("%s is %s; looking at older releases of that version line, keeping the %s tag", cur.Tag, anchor.Tag, cur.Tag), nil
+	return out
 }
 
 func built(tag string, created time.Time, age time.Duration) string {

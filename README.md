@@ -167,6 +167,7 @@ The Telegram bot token has no flag, so it never shows up in `ps`. Set it with `D
 | `duller.constraint` | Which versions are allowed, e.g. `">=16.2 <18"`. Defaults to the current major version. See [Version scope](#version-scope). |
 | `duller.keep-anonymous-volumes` | `true` or `false`; overrides `--keep-anonymous-volumes` for this container. |
 | `duller.rollback` | `true` or `false`; overrides `--rollback` for this container. |
+| `duller.tag-scheme` | Forces a tag format: `linuxserver`, `hotio` or `default`. Normally guessed from the image name. See [Tag formats](#tag-formats). |
 
 An invalid label value makes that container fail with an error naming the label.
 
@@ -214,11 +215,11 @@ duller reads tags as a version plus an optional variant:
 | `2026.12.0` | 2026.12.0 | |
 | `latest`, `stable` | none | |
 
-The variant is kept fixed: `16-alpine` only moves to other `-alpine` tags. Tags like `1.2.3-rc1` are treated as their own variant, so a stable release never moves onto a release candidate.
+This table is the `default` [tag format](#tag-formats); linuxserver and hotio tags are read with their own rules. The variant is kept fixed: `16-alpine` only moves to other `-alpine` tags. Tags like `1.2.3-rc1` are treated as their own variant, so a stable release never moves onto a release candidate.
 
 Where the version number sits decides which images duller considers, newest first:
 
-1. **Higher versions of the same form** within the allowed scope: `16.2.1` → `16.2.3` → `16.4.0`. The container is recreated with the new tag.
+1. **Higher versions of the same form** within the allowed scope: `16.2.1` → `16.2.3` → `16.4.0`, or `4.0.19.2990-ls320` → `4.0.20.3014-ls5`. The container is recreated with the new tag.
 2. **The current tag's latest image**, in case it was rebuilt.
 3. **More specific versions under the current tag:** `16` → `16.4.1`, `16.4`, `16.3.2`… The container keeps its `postgres:16` tag but runs the older image. Once the current `16` image is old enough, the next run picks it up.
 
@@ -237,11 +238,26 @@ labels:
 
 These update once the tag's current image is old enough. If it's too new, duller works out which release the tag points to now and falls back to an older one:
 
-1. It finds the version tag with the same digest, e.g. "`stable` is `2026.12.1`". It checks the 20 highest version tags.
-2. It looks at lower versions of the same form, up to 30 of them: `2026.12.0`, `2026.11.3`, …
-3. It deploys the newest one that is old enough and newer than what's running, keeping the container on `:stable`.
+1. It reads the repository's tags using each [tag format](#tag-formats) and groups them into release lines (e.g. linuxserver's stable vs `develop` vs `nightly`).
+2. It checks the newest tags of each line, biggest lines first, for one with the same digest, e.g. "`latest` is `4.0.20.3014-ls7` (linuxserver scheme)". That's at most 30 lookups.
+3. It looks at older releases in that line only, up to 30 of them: `4.0.20.3014-ls6`, …, `4.0.19.…`
+4. It deploys the newest one that is old enough and newer than what's running, keeping the container on `:latest`.
 
-This is logged as `tag has no version; matched it to a version tag`. If no version tag shares the digest, duller says so and waits. Images that only ever publish `latest` therefore update once that image reaches `--min-age`. An image rebuilt more often than that will keep waiting.
+This is logged as `tag has no version; matched it to a version tag`. If no version tag shares the digest, or the repository has no version tags at all, duller says so and waits. Such images update once `latest` itself reaches `--min-age`. An image rebuilt more often than that will keep waiting.
+
+### Tag formats
+
+Publishers name their tags differently, so duller knows several formats ("schemes"):
+
+| Scheme | Examples | Release lines | Ignored |
+|---|---|---|---|
+| `linuxserver` | `4.0.9.2244-ls257`, `v4.0.0-ls239`, `4.1.4-r0-ls372` | main, plus word prefixes such as `develop-`, `nightly-`, `preview-` | `version-…` and per-architecture (`amd64-…`) copies |
+| `hotio` | `release-1.6.2`, `nightly-1.6.3` | the word prefix (`release`, `nightly`) | commit and beta tags |
+| `default` | `16`, `16.2-alpine`, `v1.2.3`, `2026.12.0` | one per variant (`alpine`, …) | |
+
+- linuxserver's `-lsNNN` is a rebuild counter: builds of the same version are ordered by it, newest first. When matching `latest`, every build of the newest version is checked, since the counter sometimes restarts.
+- Schemes suggested by the image name (`linuxserver/` → `linuxserver`, `hotio/` → `hotio`) are tried first, then the others, with `default` last.
+- Force one with the `duller.tag-scheme` label or `tag-scheme:` under the container in the config file.
 
 ### Image age
 

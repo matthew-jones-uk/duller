@@ -261,7 +261,111 @@ func TestDecideUnversionedFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Action != Deferred || !strings.Contains(d.Fallback, "no version tag matches") {
+	if d.Action != Deferred || !strings.Contains(d.Fallback, "none of the version tags checked matches") {
 		t.Fatalf("got %+v, want deferred with no-match note", d)
+	}
+}
+
+func TestDecideLinuxServer(t *testing.T) {
+	// Modeled on a real linuxserver image: latest = newest stable ls build, plus a
+	// develop line, version-/arch copies and junk bare-number tags.
+	reg := fakeRegistry{
+		tags: map[string]string{
+			"latest":                   "s300",
+			"4.0.16.2944-ls300":        "s300",
+			"version-4.0.16.2944":      "s300",
+			"amd64-4.0.16.2944-ls300":  "a300",
+			"4.0.16.2944-ls299":        "s299",
+			"4.0.15.2941-ls298":        "s298",
+			"4.0.14.2939-ls290":        "s290",
+			"develop-5.0.0.3041-ls213": "dev",
+			"develop-5.0.0.3040-ls212": "dev2",
+			"176":                      "junk1",
+			"175":                      "junk2",
+			"174":                      "junk3",
+		},
+		created: map[string]time.Time{
+			"s300": daysAgo(1), "s299": daysAgo(6), "s298": daysAgo(16), "s290": daysAgo(40),
+			"dev": daysAgo(0.5), "dev2": daysAgo(20), "a300": daysAgo(1),
+			"junk1": daysAgo(400), "junk2": daysAgo(401), "junk3": daysAgo(402),
+		},
+	}
+	opts := Options{MinAge: 14 * 24 * time.Hour, Now: func() time.Time { return now }}
+
+	d, err := Decide(context.Background(), reg, Current{Repo: "linuxserver/someapp", Tag: "latest", Digests: []string{"s290"}, Created: daysAgo(40)}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != Update || d.Digest != "s298" || d.Reference != "linuxserver/someapp:latest" {
+		t.Fatalf("got %+v, want update to 4.0.15.2941-ls298 keeping :latest", d)
+	}
+	if !strings.Contains(d.Fallback, "latest is 4.0.16.2944-ls300 (linuxserver scheme)") {
+		t.Errorf("Fallback = %q", d.Fallback)
+	}
+
+	// A pinned ls tag moves to the newest old-enough build of the same line,
+	// never to develop.
+	d, err = Decide(context.Background(), reg, Current{Repo: "linuxserver/someapp", Tag: "4.0.14.2939-ls290", Digests: []string{"s290"}, Created: daysAgo(40)}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != Update || d.Tag != "4.0.15.2941-ls298" || d.Reference != "linuxserver/someapp:4.0.15.2941-ls298" {
+		t.Fatalf("pinned: got %+v, want retag to 4.0.15.2941-ls298", d)
+	}
+
+	// Forcing the default scheme can't read ls builds as one line: no fallback.
+	forced := opts
+	forced.Scheme = "default"
+	d, err = Decide(context.Background(), reg, Current{Repo: "linuxserver/someapp", Tag: "latest", Digests: []string{"s290"}, Created: daysAgo(40)}, forced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != Deferred {
+		t.Fatalf("forced default: got %+v, want deferred", d)
+	}
+}
+
+func TestDecideNoVersionTags(t *testing.T) {
+	reg := fakeRegistry{
+		tags:    map[string]string{"latest": "new", "nightly-9790c25": "n1", "nightly-1.6.3-beta.9": "n2"},
+		created: map[string]time.Time{"new": daysAgo(1)},
+	}
+	d, err := Decide(context.Background(), reg, Current{Repo: "ghcr.io/hotio/otherapp", Tag: "latest", Digests: []string{"old"}, Created: daysAgo(30)},
+		Options{MinAge: 14 * 24 * time.Hour, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != Deferred || d.Fallback != "no version tags in this repository, so older releases cannot be found" {
+		t.Fatalf("got %+v", d)
+	}
+}
+
+func TestDecideBuildCounterReset(t *testing.T) {
+	// A real linuxserver image: the build counter restarted, so latest is ls7 while
+	// older builds of the same version are ls325-ls329.
+	tags := map[string]string{"latest": "new"}
+	created := map[string]time.Time{"new": daysAgo(2)}
+	for b := 325; b <= 329; b++ {
+		tag := fmt.Sprintf("4.0.20.3014-ls%d", b)
+		tags[tag], created[tag] = tag, daysAgo(float64(400-b))
+	}
+	for b := 1; b <= 7; b++ {
+		tag := fmt.Sprintf("4.0.20.3014-ls%d", b)
+		tags[tag], created[tag] = tag, daysAgo(float64(30-3*b))
+	}
+	tags["4.0.20.3014-ls7"] = "new"
+	reg := fakeRegistry{tags: tags, created: created}
+
+	d, err := Decide(context.Background(), reg, Current{Repo: "linuxserver/someapp", Tag: "latest", Digests: []string{"old"}, Created: daysAgo(60)},
+		Options{MinAge: 14 * 24 * time.Hour, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(d.Fallback, "latest is 4.0.20.3014-ls7") {
+		t.Fatalf("Fallback = %q", d.Fallback)
+	}
+	// ls6 is 12 days old, ls5 15 days: ls5 is the newest old-enough build.
+	if d.Action != Update || d.Tag != "4.0.20.3014-ls5" {
+		t.Fatalf("got %+v, want update to 4.0.20.3014-ls5", d)
 	}
 }

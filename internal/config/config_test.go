@@ -2,6 +2,7 @@ package config
 
 import (
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -127,5 +128,26 @@ func TestRollbackSetting(t *testing.T) {
 	c, err = Load(nil, env(map[string]string{"DULLER_ROLLBACK": "false"}), io.Discard)
 	if err != nil || c.Rollback {
 		t.Errorf("DULLER_ROLLBACK=false: %+v %v", c, err)
+	}
+}
+
+func TestTagSchemeSetting(t *testing.T) {
+	var c Config
+	if s, err := c.ForContainer("x", map[string]string{LabelTagScheme: "linuxserver"}); err != nil || s.TagScheme != "linuxserver" {
+		t.Errorf("label: %+v %v", s, err)
+	}
+	if _, err := c.ForContainer("x", map[string]string{LabelTagScheme: "nope"}); err == nil || !strings.Contains(err.Error(), "known: linuxserver, hotio, default") {
+		t.Errorf("unknown scheme error = %v", err)
+	}
+	path := writeConfig(t, "containers:\n  otherapp:\n    tag-scheme: hotio\n")
+	c, err := Load([]string{"--config", path}, env(nil), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := c.ForContainer("otherapp", nil); s.TagScheme != "hotio" {
+		t.Errorf("file tag-scheme = %q", s.TagScheme)
+	}
+	if _, err := Load([]string{"--config", writeConfig(t, "containers:\n  x:\n    tag-scheme: nope\n")}, env(nil), io.Discard); err == nil {
+		t.Error("unknown scheme in config file should fail at startup")
 	}
 }

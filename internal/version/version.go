@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -64,29 +63,6 @@ func Compare(a, b []int) int {
 		}
 	}
 	return 0
-}
-
-// SameFamily reports whether o uses the same prefix and variant as v, so that
-// e.g. "16-alpine" is never replaced by "17-bookworm".
-func (v Version) SameFamily(o Version) bool {
-	return v.Prefix == o.Prefix && v.Variant == o.Variant
-}
-
-// IsParentOf reports whether o is a more specific version under v,
-// e.g. "16" is the parent of "16.4" and "16.4.1".
-func (v Version) IsParentOf(o Version) bool {
-	return len(o.Parts) > len(v.Parts) && slices.Equal(v.Parts, o.Parts[:len(v.Parts)])
-}
-
-// SortDesc sorts versions from highest to lowest; for equal versions the more
-// specific tag comes first.
-func SortDesc(vs []Version) {
-	slices.SortStableFunc(vs, func(a, b Version) int {
-		if c := Compare(b.Parts, a.Parts); c != 0 {
-			return c
-		}
-		return cmp.Compare(len(b.Parts), len(a.Parts))
-	})
 }
 
 // Constraint is a set of comparisons a version must all satisfy, e.g.

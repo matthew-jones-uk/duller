@@ -25,6 +25,7 @@ const (
 	LabelConstraint = "duller.constraint"
 	LabelKeepVols   = "duller.keep-anonymous-volumes"
 	LabelRollback   = "duller.rollback"
+	LabelTagScheme  = "duller.tag-scheme"
 )
 
 // Config holds the global settings.
@@ -82,7 +83,7 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	fs.BoolVar(&c.TelegramDryRun, "telegram-dry-run", false, "on dry runs, also message the updates that would be made")
 	fs.StringVar(&c.ConfigFile, "config", "", "YAML (or JSON) config file; flags and DULLER_* environment variables override it")
 	fs.Usage = func() {
-		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to newer images, optionally only once those\nimages are at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n  %s=true|false   override --rollback\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols, LabelRollback)
+		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to newer images, optionally only once those\nimages are at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n  %s=true|false   override --rollback\n  %s=<name>     force a tag format: %s (default: guessed from the image name)\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols, LabelRollback, LabelTagScheme, strings.Join(version.SchemeNames(), ", "))
 		fs.PrintDefaults()
 	}
 
@@ -165,6 +166,7 @@ type Container struct {
 	Constraint  *version.Constraint // nil means the default scope
 	KeepVolumes bool
 	Rollback    bool
+	TagScheme   string // forced tag scheme; "" picks automatically
 }
 
 // ForContainer works out the settings for the container called name: the
@@ -212,6 +214,12 @@ func applyLabels(out *Container, labels map[string]string, source string) error 
 			return wrap(LabelRollback, err)
 		}
 		out.Rollback = b
+	}
+	if v, ok := labels[LabelTagScheme]; ok {
+		if _, known := version.SchemeByName(v); !known {
+			return wrap(LabelTagScheme, fmt.Errorf("unknown tag scheme %q (known: %s)", v, strings.Join(version.SchemeNames(), ", ")))
+		}
+		out.TagScheme = v
 	}
 	if v, ok := labels[LabelMinAge]; ok {
 		if err := (*duration)(&out.MinAge).Set(v); err != nil {

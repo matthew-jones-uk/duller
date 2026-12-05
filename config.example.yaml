@@ -37,5 +37,7 @@ containers:
   #   constraint: ">=16 <18"
   #   keep-anonymous-volumes: true
   #   rollback: false
+  # some-app:
+  #   tag-scheme: hotio           # linuxserver, hotio or default; normally guessed from the image name
   # legacy-app:
   #   enable: false

@@ -151,7 +151,7 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) (Result, bool)
 		Tag:     tag,
 		Digests: c.ImageDigests,
 		Created: c.ImageCreated,
-	}, policy.Options{MinAge: settings.MinAge, Constraint: settings.Constraint})
+	}, policy.Options{MinAge: settings.MinAge, Constraint: settings.Constraint, Scheme: settings.TagScheme})
 	if err != nil {
 		return fail(Failed, "check failed", err)
 	}
