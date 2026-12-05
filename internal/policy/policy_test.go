@@ -195,3 +195,52 @@ func TestDecide(t *testing.T) {
 		})
 	}
 }
+
+func TestDecideUnversionedFallback(t *testing.T) {
+	reg := fakeRegistry{
+		tags: map[string]string{
+			"stable": "d1", "latest": "d1", "2026.12.1": "d1",
+			"2026.12.0":   "d0",
+			"2026.11.3":   "n3",
+			"2026.11.2":   "n2",
+			"2026.12.2b1": "beta", // not a version: ignored
+			"dev":         "dev",
+		},
+		created: map[string]time.Time{
+			"d1": daysAgo(2), "d0": daysAgo(5), "n3": daysAgo(20), "n2": daysAgo(30),
+			"beta": daysAgo(10), "dev": daysAgo(0.1),
+		},
+	}
+	opts := func(minAge time.Duration) Options {
+		return Options{MinAge: minAge, Now: func() time.Time { return now }}
+	}
+
+	d, err := Decide(context.Background(), reg, Current{Repo: "app", Tag: "stable", Digests: []string{"n3"}, Created: daysAgo(20)}, opts(3*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != Update || d.Digest != "d0" || d.Tag != "2026.12.0" || d.Reference != "app:stable" {
+		t.Fatalf("got %+v, want update to 2026.12.0 keeping app:stable", d)
+	}
+	if !strings.Contains(d.Fallback, "stable is 2026.12.1") {
+		t.Errorf("Fallback = %q", d.Fallback)
+	}
+
+	// Everything newer than the running image is too new: deferred.
+	d, err = Decide(context.Background(), reg, Current{Repo: "app", Tag: "stable", Digests: []string{"n3"}, Created: daysAgo(20)}, opts(7*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != Deferred || d.Fallback == "" {
+		t.Fatalf("got %+v, want deferred with fallback note", d)
+	}
+
+	// No version tag shares dev's digest: deferred, and the note says so.
+	d, err = Decide(context.Background(), reg, Current{Repo: "app", Tag: "dev", Digests: []string{"old"}, Created: daysAgo(40)}, opts(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != Deferred || !strings.Contains(d.Fallback, "no version tag matches") {
+		t.Fatalf("got %+v, want deferred with no-match note", d)
+	}
+}

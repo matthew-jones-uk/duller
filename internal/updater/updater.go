@@ -85,6 +85,9 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) bool {
 		log.Error("check failed", "error", err)
 		return false
 	}
+	if d.Fallback != "" {
+		log.Info("tag has no version; matched it to a version tag", "detail", d.Fallback)
+	}
 	switch d.Action {
 	case policy.UpToDate:
 		log.Info("up to date", "reason", d.Reason)
