@@ -178,26 +178,33 @@ func dependents(target container.InspectResponse, all []container.InspectRespons
 	return out
 }
 
-var containerIDRE = regexp.MustCompile(`/containers/([0-9a-f]{64})/`)
+var (
+	containerIDRE = regexp.MustCompile(`/containers/([0-9a-f]{64})/`)
+	shortIDRE     = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
+)
 
-// SelfID returns the ID (or ID prefix) of the container duller runs in, or ""
-// when it runs directly on a host.
-func SelfID() string {
+// SelfID returns the ID (or an ID prefix of at least 12 characters) of the
+// container duller runs in, or "" when it runs directly on a host. Inside a
+// container whose ID cannot be found it returns an error, since duller could
+// otherwise recreate itself mid-run.
+func SelfID() (string, error) {
 	if f, err := os.Open("/proc/self/mountinfo"); err == nil {
 		defer f.Close()
 		sc := bufio.NewScanner(f)
 		for sc.Scan() {
 			if m := containerIDRE.FindStringSubmatch(sc.Text()); m != nil {
-				return m[1]
+				return m[1], nil
 			}
 		}
 	}
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		if h, err := os.Hostname(); err == nil {
-			return h // Docker sets the hostname to the short container ID by default
-		}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		return "", nil // not in a container
 	}
-	return ""
+	// Docker sets the hostname to the short container ID unless overridden.
+	if h, err := os.Hostname(); err == nil && shortIDRE.MatchString(h) {
+		return h, nil
+	}
+	return "", fmt.Errorf("running in a container but could not determine its ID (from /proc/self/mountinfo or the hostname)")
 }
 
 // UpdateOptions control Update.

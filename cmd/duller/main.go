@@ -60,13 +60,22 @@ func run() int {
 		return exitConfig
 	}
 
+	self, err := docker.SelfID()
+	if err != nil {
+		log.Error("find own container", "error", err)
+		return exitConfig
+	}
+	if self != "" {
+		log.Info("running in a container; it will be skipped", "id", self)
+	}
+
 	u := &updater.Updater{
 		Docker: dc,
 		// regclient logs a lot at info; keep its warnings and errors only.
 		Registry: registry.New(platform, newLogger(cfg.LogFormat, max(level, slog.LevelWarn))),
 		Config:   cfg,
 		Log:      log,
-		SelfID:   docker.SelfID(),
+		SelfID:   self,
 	}
 	log.Info("starting", "platform", platform, "min_age", cfg.MinAge, "all", cfg.All, "dry_run", cfg.DryRun, "interval", cfg.Interval)
 

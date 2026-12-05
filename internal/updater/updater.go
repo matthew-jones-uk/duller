@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/matthew-jones-uk/duller/internal/config"
@@ -30,6 +31,9 @@ func (u *Updater) Run(ctx context.Context) (failed int, err error) {
 	containers, err := u.Docker.Running(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("list containers: %w", err)
+	}
+	if u.SelfID != "" && !slices.ContainsFunc(containers, func(c docker.Container) bool { return strings.HasPrefix(c.ID, u.SelfID) }) {
+		return 0, fmt.Errorf("own container %s not found among running containers; refusing to run", u.SelfID)
 	}
 	for _, c := range containers {
 		if ctx.Err() != nil {
