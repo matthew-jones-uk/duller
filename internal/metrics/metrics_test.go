@@ -47,6 +47,9 @@ func TestRecord(t *testing.T) {
 	if v := testutil.ToFloat64(m.lastRun); v != float64(start.Unix()) {
 		t.Errorf("last run timestamp = %v", v)
 	}
+	if v := testutil.ToFloat64(m.lastRunEnd); v != float64(start.Unix()+2) {
+		t.Errorf("last run completed = %v, want start + 2s", v)
+	}
 	if age := testutil.ToFloat64(m.imageAge.WithLabelValues("db", "postgres:16")); age < 3500 || age > 3700 {
 		t.Errorf("db image age = %v", age)
 	}
@@ -71,5 +74,29 @@ func TestRecord(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `duller_container_state{container="db",image="postgres:16",state="up_to_date"} 1`) {
 		t.Errorf("metrics file missing db state:\n%s", b)
+	}
+}
+
+func TestNextRun(t *testing.T) {
+	m := New()
+	path := filepath.Join(t.TempDir(), "duller.prom")
+	if err := m.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); strings.Contains(string(b), "duller_next_run_timestamp_seconds") {
+		t.Error("next run metric should not appear before SetNextRun (single-run mode)")
+	}
+
+	next := time.Unix(1_800_021_600, 0)
+	m.SetNextRun(next)
+	m.SetNextRun(next) // registering twice is fine
+	if v := testutil.ToFloat64(m.nextRun); v != float64(next.Unix()) {
+		t.Errorf("next run = %v", v)
+	}
+	if err := m.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "duller_next_run_timestamp_seconds 1.8000216e+09") {
+		t.Errorf("metrics file missing next run:\n%s", b)
 	}
 }

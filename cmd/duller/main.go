@@ -127,6 +127,11 @@ func run() int {
 		}
 
 		m.Record(rep)
+		var next time.Time
+		if cfg.Interval > 0 {
+			next = time.Now().Add(cfg.Interval)
+			m.SetNextRun(next)
+		}
 		if cfg.MetricsFile != "" {
 			if err := m.WriteFile(cfg.MetricsFile); err != nil {
 				log.Error("write metrics file", "error", err)
@@ -140,10 +145,12 @@ func run() int {
 			}
 			return exitOK
 		}
+		log.Info("sleeping until next run", "next_run", next.Format(time.RFC3339), "interval", cfg.Interval)
 		select {
 		case <-ctx.Done():
+			log.Info("interrupted")
 			return exitOK
-		case <-time.After(cfg.Interval):
+		case <-time.After(time.Until(next)):
 		}
 	}
 }

@@ -29,6 +29,8 @@ type Metrics struct {
 	lastRun        prometheus.Gauge
 	lastRunSuccess prometheus.Gauge
 	lastRunSeconds prometheus.Gauge
+	lastRunEnd     prometheus.Gauge
+	nextRun        prometheus.Gauge
 }
 
 // New creates the metrics.
@@ -59,8 +61,16 @@ func New() *Metrics {
 			Name: "duller_last_run_duration_seconds",
 			Help: "How long the last run took.",
 		}),
+		lastRunEnd: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "duller_last_run_completed_timestamp_seconds",
+			Help: "When the last run finished.",
+		}),
+		nextRun: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "duller_next_run_timestamp_seconds",
+			Help: "When the next run is due (--interval mode only).",
+		}),
 	}
-	m.reg.MustRegister(m.state, m.imageAge, m.updates, m.lastRun, m.lastRunSuccess, m.lastRunSeconds)
+	m.reg.MustRegister(m.state, m.imageAge, m.updates, m.lastRun, m.lastRunSuccess, m.lastRunSeconds, m.lastRunEnd)
 	return m
 }
 
@@ -69,6 +79,7 @@ func New() *Metrics {
 func (m *Metrics) Record(rep updater.Report) {
 	m.lastRun.Set(float64(rep.Started.Unix()))
 	m.lastRunSeconds.Set(rep.Duration.Seconds())
+	m.lastRunEnd.Set(float64(rep.Started.Add(rep.Duration).Unix()))
 	if rep.OK() {
 		m.lastRunSuccess.Set(1)
 	} else {
@@ -109,6 +120,18 @@ func (m *Metrics) Record(rep updater.Report) {
 			}
 		}
 	}
+}
+
+// SetNextRun records when the next run is due and registers the metric on
+// first use, so it only appears in --interval mode.
+func (m *Metrics) SetNextRun(t time.Time) {
+	if err := m.reg.Register(m.nextRun); err != nil {
+		var already prometheus.AlreadyRegisteredError
+		if !errors.As(err, &already) {
+			panic(err)
+		}
+	}
+	m.nextRun.Set(float64(t.Unix()))
 }
 
 // WriteFile writes the metrics in text format to path, atomically, for the

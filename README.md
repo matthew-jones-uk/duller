@@ -9,7 +9,7 @@ For each container it manages, duller does four things:
 3. Recreates the container on the new image with the same settings.
 4. Rolls back to the old container if the new one doesn't start or isn't healthy.
 
-It runs once and exits by default, so you can schedule it with cron or a systemd timer. With `--interval` it keeps running and checks on a schedule. It works directly on a host or in a container with the Docker socket mounted.
+It runs once and exits by default, so you can schedule it with cron or a systemd timer. With `--interval` it keeps running and checks on a schedule, logging when the next run is due. It works directly on a host or in a container with the Docker socket mounted.
 
 - [Quick start](#quick-start)
 - [Choosing which containers to manage](#choosing-which-containers-to-manage)
@@ -307,6 +307,8 @@ A single run exits before Prometheus could scrape it, so there are two ways to e
 | `duller_last_run_timestamp_seconds` | gauge | When the last run started. |
 | `duller_last_run_success` | gauge | 1 if the last run had no failures. |
 | `duller_last_run_duration_seconds` | gauge | How long the last run took. |
+| `duller_last_run_completed_timestamp_seconds` | gauge | When the last run finished. |
+| `duller_next_run_timestamp_seconds` | gauge | When the next run is due. Only with `--interval`. |
 
 Only managed containers appear. Containers that go away disappear from the metrics. If a run can't list containers at all, the previous per-container values are kept and `duller_last_run_success` drops to 0.
 
@@ -317,6 +319,8 @@ Example alerts:
   expr: duller_last_run_success == 0
 - alert: DullerNotRunning
   expr: time() - duller_last_run_timestamp_seconds > 2 * 6 * 3600   # with a 6h schedule
+- alert: DullerOverdue   # --interval mode: the next run should have happened by now
+  expr: time() > duller_next_run_timestamp_seconds + 15 * 60
 - alert: DullerContainerSkipped
   expr: duller_container_state{state="skipped"} == 1
 ```
