@@ -294,6 +294,8 @@ Compose's labels are kept, so Compose still recognises recreated containers. If 
 
 ## Prometheus metrics
 
+See [METRICS.md](METRICS.md) for every metric in detail, with example queries and alerts.
+
 A single run exits before Prometheus could scrape it, so there are two ways to export metrics:
 
 - `--metrics-addr :9090` serves `/metrics`. Requires `--interval`.
