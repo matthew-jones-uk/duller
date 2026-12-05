@@ -1,0 +1,123 @@
+package docker
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/network"
+	"github.com/docker/go-connections/nat"
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+)
+
+const oldID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestContainerConfig(t *testing.T) {
+	old := container.InspectResponse{
+		ContainerJSONBase: &container.ContainerJSONBase{ID: oldID},
+		Config: &container.Config{
+			Hostname:     oldID[:12],
+			Image:        "postgres:16",
+			Env:          []string{"PATH=/usr/bin", "PG_VERSION=16.3", "POSTGRES_PASSWORD=secret"},
+			Cmd:          []string{"postgres"},
+			Entrypoint:   []string{"docker-entrypoint.sh"},
+			WorkingDir:   "/",
+			Labels:       map[string]string{"maintainer": "pg", "duller.enable": "true"},
+			ExposedPorts: nat.PortSet{"5432/tcp": {}, "9000/tcp": {}},
+			Volumes:      map[string]struct{}{"/var/lib/postgresql/data": {}},
+		},
+	}
+	img := image.InspectResponse{Config: &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{
+		Env:          []string{"PATH=/usr/bin", "PG_VERSION=16.3"},
+		Cmd:          []string{"postgres"},
+		Entrypoint:   []string{"docker-entrypoint.sh"},
+		WorkingDir:   "/",
+		Labels:       map[string]string{"maintainer": "pg"},
+		ExposedPorts: map[string]struct{}{"5432/tcp": {}},
+		Volumes:      map[string]struct{}{"/var/lib/postgresql/data": {}},
+	}}}
+
+	cfg := containerConfig(old, img, "postgres:16")
+
+	if cfg.Image != "postgres:16" || cfg.Hostname != "" {
+		t.Errorf("image/hostname = %q/%q", cfg.Image, cfg.Hostname)
+	}
+	if !slices.Equal(cfg.Env, []string{"POSTGRES_PASSWORD=secret"}) {
+		t.Errorf("Env = %v, want only the user-set variable", cfg.Env)
+	}
+	if cfg.Cmd != nil || cfg.Entrypoint != nil || cfg.WorkingDir != "" {
+		t.Errorf("image defaults kept: cmd=%v entrypoint=%v wd=%q", cfg.Cmd, cfg.Entrypoint, cfg.WorkingDir)
+	}
+	if len(cfg.Labels) != 1 || cfg.Labels["duller.enable"] != "true" {
+		t.Errorf("Labels = %v", cfg.Labels)
+	}
+	if _, ok := cfg.ExposedPorts["9000/tcp"]; !ok || len(cfg.ExposedPorts) != 1 {
+		t.Errorf("ExposedPorts = %v", cfg.ExposedPorts)
+	}
+	if len(cfg.Volumes) != 0 {
+		t.Errorf("Volumes = %v", cfg.Volumes)
+	}
+	// The old container's config must not be modified.
+	if len(old.Config.Env) != 3 || len(old.Config.Labels) != 2 {
+		t.Error("containerConfig modified the old config")
+	}
+}
+
+func TestNetworks(t *testing.T) {
+	old := container.InspectResponse{
+		ContainerJSONBase: &container.ContainerJSONBase{
+			ID:         oldID,
+			HostConfig: &container.HostConfig{NetworkMode: "frontend"},
+		},
+		NetworkSettings: &container.NetworkSettings{Networks: map[string]*network.EndpointSettings{
+			"backend":  {IPAddress: "172.18.0.2", Aliases: []string{"db", oldID[:12]}},
+			"frontend": {IPAddress: "172.19.0.2", NetworkID: "n1", EndpointID: "e1"},
+		}},
+	}
+	first, extra := networks(old)
+	if first == nil || first.EndpointsConfig["frontend"] == nil || len(first.EndpointsConfig) != 1 {
+		t.Fatalf("first = %+v, want frontend", first)
+	}
+	if ep := first.EndpointsConfig["frontend"]; ep.IPAddress != "" || ep.NetworkID != "" || ep.EndpointID != "" {
+		t.Errorf("runtime fields kept: %+v", ep)
+	}
+	be := extra["backend"]
+	if be == nil || len(extra) != 1 || !slices.Equal(be.Aliases, []string{"db"}) {
+		t.Errorf("extra = %+v", extra)
+	}
+
+	old.HostConfig.NetworkMode = "host"
+	if first, extra := networks(old); first != nil || extra != nil {
+		t.Error("host network mode should get no endpoints")
+	}
+}
+
+func TestAnonymousVolumes(t *testing.T) {
+	old := container.InspectResponse{
+		ContainerJSONBase: &container.ContainerJSONBase{
+			ID: oldID,
+			HostConfig: &container.HostConfig{
+				Binds:  []string{"pgconf:/etc/postgresql:ro", "/srv/logs:/var/log"},
+				Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: "named", Target: "/named"}},
+			},
+		},
+		Mounts: []container.MountPoint{
+			{Type: mount.TypeVolume, Name: "3f2a", Destination: "/var/lib/postgresql/data", RW: true},
+			{Type: mount.TypeVolume, Name: "pgconf", Destination: "/etc/postgresql"},
+			{Type: mount.TypeBind, Source: "/srv/logs", Destination: "/var/log", RW: true},
+			{Type: mount.TypeVolume, Name: "named", Destination: "/named", RW: true},
+			{Type: mount.TypeVolume, Name: "9c1b", Destination: "/cache"},
+		},
+	}
+	got := anonymousVolumes(old)
+	want := []mount.Mount{
+		{Type: mount.TypeVolume, Source: "3f2a", Target: "/var/lib/postgresql/data"},
+		{Type: mount.TypeVolume, Source: "9c1b", Target: "/cache", ReadOnly: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("anonymousVolumes = %+v, want %+v", got, want)
+	}
+}
