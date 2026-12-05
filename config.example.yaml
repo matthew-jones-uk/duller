@@ -1,0 +1,38 @@
+# duller config file: pass with --config or DULLER_CONFIG.
+# Flags and DULLER_* environment variables override anything set here.
+# Unknown keys are an error.
+
+# Minimum time since an image was built before it is deployed (e.g. 72h, 3d, 1w).
+min-age: 3d
+
+# Manage every running container, not only those labeled duller.enable=true.
+all: false
+
+# Repeat every interval instead of running once. Leave unset to run once.
+# interval: 6h
+
+# dry-run: true
+# cleanup: false                 # remove the old image after a successful update
+# keep-anonymous-volumes: false  # otherwise containers with anonymous volumes are skipped
+# health-timeout: 30s
+# log-format: text               # text or json
+# log-level: info
+
+metrics:
+  # addr: ":9090"                # serve /metrics (requires interval)
+  # file: /var/lib/node_exporter/textfile/duller.prom
+
+telegram:
+  # chat-id: "123456789"
+  # token: "123456:ABC..."       # keep this file readable only by duller's user; DULLER_TELEGRAM_TOKEN wins if set
+  # dry-run: false               # on dry runs, also message would-be updates
+
+# Per-container settings by container name. Labels on the container win.
+containers:
+  # myapp:
+  #   min-age: 7d
+  # postgres:
+  #   constraint: ">=16 <18"
+  #   keep-anonymous-volumes: true
+  # legacy-app:
+  #   enable: false

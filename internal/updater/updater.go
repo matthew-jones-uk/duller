@@ -120,7 +120,7 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) (Result, bool)
 		return res, true
 	}
 
-	settings, err := u.Config.ForContainer(c.Labels)
+	settings, err := u.Config.ForContainer(c.Name, c.Labels)
 	if err != nil {
 		return fail(Failed, "invalid container labels", err)
 	}

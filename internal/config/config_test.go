@@ -65,18 +65,18 @@ func TestLoad(t *testing.T) {
 func TestForContainer(t *testing.T) {
 	base := Config{MinAge: 72 * time.Hour}
 
-	c, err := base.ForContainer(nil)
+	c, err := base.ForContainer("x", nil)
 	if err != nil || c.Enabled {
 		t.Errorf("unlabeled container should be disabled without --all: %+v %v", c, err)
 	}
 
 	all := base
 	all.All = true
-	if c, _ := all.ForContainer(map[string]string{LabelEnable: "false"}); c.Enabled {
+	if c, _ := all.ForContainer("x", map[string]string{LabelEnable: "false"}); c.Enabled {
 		t.Error("explicit opt-out should win over --all")
 	}
 
-	c, err = base.ForContainer(map[string]string{
+	c, err = base.ForContainer("x", map[string]string{
 		LabelEnable:     "true",
 		LabelMinAge:     "1.5d",
 		LabelConstraint: ">=16.2 <18",
@@ -95,7 +95,7 @@ func TestForContainer(t *testing.T) {
 		{LabelConstraint: "~1"},
 		{LabelKeepVols: "yes please"},
 	} {
-		if _, err := base.ForContainer(labels); err == nil {
+		if _, err := base.ForContainer("x", labels); err == nil {
 			t.Errorf("ForContainer(%v) expected error", labels)
 		}
 	}

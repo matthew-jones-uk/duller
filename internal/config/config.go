@@ -1,5 +1,9 @@
 // Package config reads duller's settings from flags, DULLER_* environment
-// variables and per-container labels.
+// variables, an optional YAML config file and per-container labels.
+//
+// Precedence, highest first: flags, environment, config file, defaults. For
+// one container: its labels, then its entry in the config file's
+// "containers" section, then the global settings.
 package config
 
 import (
@@ -37,9 +41,14 @@ type Config struct {
 	MetricsAddr string // serve /metrics here; requires Interval
 	MetricsFile string // write metrics here after each run
 
-	TelegramToken  string // from DULLER_TELEGRAM_TOKEN only, to keep it out of ps
+	TelegramToken  string // from DULLER_TELEGRAM_TOKEN or the config file, never a flag (keeps it out of ps)
 	TelegramChatID string
 	TelegramDryRun bool // also message would-be updates on dry runs
+
+	ConfigFile string
+	// containers holds per-container settings from the config file, by
+	// container name, expressed as the equivalent labels.
+	containers map[string]map[string]string
 }
 
 // Telegram reports whether Telegram messages are configured.
@@ -48,8 +57,9 @@ func (c Config) Telegram() bool { return c.TelegramToken != "" }
 // ErrHelp is returned when -h or --help was given.
 var ErrHelp = flag.ErrHelp
 
-// Load parses args, with DULLER_<FLAG_NAME> environment variables as
-// defaults (e.g. DULLER_MIN_AGE=3d). Flags win over the environment.
+// Load reads the settings: flags in args win over DULLER_<FLAG_NAME>
+// environment variables (e.g. DULLER_MIN_AGE=3d), which win over the config
+// file given by --config or DULLER_CONFIG.
 func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config, error) {
 	c := Config{MinAge: 72 * time.Hour, HealthTimeout: 30 * time.Second}
 	fs := flag.NewFlagSet("duller", flag.ContinueOnError)
@@ -67,9 +77,45 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	fs.StringVar(&c.MetricsFile, "metrics-file", "", "write Prometheus metrics to this file after each run, for node_exporter's textfile collector")
 	fs.StringVar(&c.TelegramChatID, "telegram-chat-id", "", "Telegram chat to message about updates and failures (the bot token is read from DULLER_TELEGRAM_TOKEN)")
 	fs.BoolVar(&c.TelegramDryRun, "telegram-dry-run", false, "on dry runs, also message the updates that would be made")
+	fs.StringVar(&c.ConfigFile, "config", "", "YAML (or JSON) config file; flags and DULLER_* environment variables override it")
 	fs.Usage = func() {
-		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to images at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols)
+		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to images at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols)
 		fs.PrintDefaults()
+	}
+
+	path, err := configPath(args, getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	var fileToken string
+	if path != "" {
+		fc, err := readFile(path)
+		if err != nil {
+			return Config{}, fmt.Errorf("config file: %w", err)
+		}
+		var errs []error
+		for name, v := range fc.flagValues() {
+			if v != nil {
+				if err := fs.Set(name, string(*v)); err != nil {
+					errs = append(errs, fmt.Errorf("config file %s: %s: %w", path, name, err))
+				}
+			}
+		}
+		if err := errors.Join(errs...); err != nil {
+			return Config{}, err
+		}
+		if fc.Telegram.Token != nil {
+			fileToken = string(*fc.Telegram.Token)
+		}
+		c.containers = map[string]map[string]string{}
+		for name, cf := range fc.Containers {
+			labels := cf.labels()
+			if err := applyLabels(&Container{}, labels, "config file "+path+": containers."+name); err != nil {
+				return Config{}, err
+			}
+			c.containers[name] = labels
+		}
+		c.ConfigFile = path
 	}
 
 	var envErrs []error
@@ -100,8 +146,11 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 		return Config{}, fmt.Errorf("--metrics-addr needs --interval: a single run exits before it can be scraped (use --metrics-file instead)")
 	}
 	c.TelegramToken = getenv("DULLER_TELEGRAM_TOKEN")
+	if c.TelegramToken == "" {
+		c.TelegramToken = fileToken
+	}
 	if (c.TelegramToken == "") != (c.TelegramChatID == "") {
-		return Config{}, fmt.Errorf("Telegram needs both DULLER_TELEGRAM_TOKEN and --telegram-chat-id (DULLER_TELEGRAM_CHAT_ID)")
+		return Config{}, fmt.Errorf("Telegram needs both a bot token (DULLER_TELEGRAM_TOKEN or telegram.token in the config file) and a chat ID (--telegram-chat-id, DULLER_TELEGRAM_CHAT_ID or telegram.chat-id)")
 	}
 	return c, nil
 }
@@ -114,37 +163,58 @@ type Container struct {
 	KeepVolumes bool
 }
 
-// ForContainer applies a container's labels on top of the global settings.
-// An explicit duller.enable=false opts out even with --all.
-func (c Config) ForContainer(labels map[string]string) (Container, error) {
+// ForContainer works out the settings for the container called name: the
+// global settings, then its entry in the config file, then its labels.
+// An explicit enable=false opts out even with --all.
+func (c Config) ForContainer(name string, labels map[string]string) (Container, error) {
 	out := Container{Enabled: c.All, MinAge: c.MinAge, KeepVolumes: c.KeepVolumes}
+	if fileLabels, ok := c.containers[name]; ok {
+		if err := applyLabels(&out, fileLabels, "config file: containers."+name); err != nil {
+			return out, err
+		}
+	}
+	if err := applyLabels(&out, labels, ""); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// applyLabels applies duller.* labels to out. source names where they came
+// from for errors; empty means container labels.
+func applyLabels(out *Container, labels map[string]string, source string) error {
+	wrap := func(label string, err error) error {
+		if source == "" {
+			return fmt.Errorf("label %s: %w", label, err)
+		}
+		return fmt.Errorf("%s: %s: %w", source, strings.TrimPrefix(label, "duller."), err)
+	}
 	if v, ok := labels[LabelEnable]; ok {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			return out, fmt.Errorf("label %s: %w", LabelEnable, err)
+			return wrap(LabelEnable, err)
 		}
 		out.Enabled = b
 	}
 	if v, ok := labels[LabelKeepVols]; ok {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			return out, fmt.Errorf("label %s: %w", LabelKeepVols, err)
+			return wrap(LabelKeepVols, err)
 		}
 		out.KeepVolumes = b
 	}
 	if v, ok := labels[LabelMinAge]; ok {
 		if err := (*duration)(&out.MinAge).Set(v); err != nil {
-			return out, fmt.Errorf("label %s: %w", LabelMinAge, err)
+			return wrap(LabelMinAge, err)
 		}
 	}
 	if v, ok := labels[LabelConstraint]; ok {
 		con, err := version.ParseConstraint(v)
 		if err != nil {
-			return out, fmt.Errorf("label %s: %w", LabelConstraint, err)
+			return wrap(LabelConstraint, err)
 		}
 		out.Constraint = &con
 	}
-	return out, nil
+	return nil
 }
 
 // duration is a flag.Value accepting time.ParseDuration syntax plus whole
