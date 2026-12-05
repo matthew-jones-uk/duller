@@ -142,3 +142,29 @@ func TestDependents(t *testing.T) {
 		t.Errorf("dependents = %q, want %q", got, want)
 	}
 }
+
+func TestContainerConfigSharedNetwork(t *testing.T) {
+	old := container.InspectResponse{
+		ContainerJSONBase: &container.ContainerJSONBase{
+			ID:         oldID,
+			HostConfig: &container.HostConfig{NetworkMode: "container:aaaaaaaaaaaa"},
+		},
+		Config: &container.Config{
+			Hostname:     "shared", // the shared container's hostname
+			Domainname:   "example.test",
+			Image:        "ghcr.io/example/app:latest",
+			ExposedPorts: nat.PortSet{"8080/tcp": {}},
+		},
+	}
+	cfg := containerConfig(old, image.InspectResponse{}, "ghcr.io/example/app:latest")
+	if cfg.Hostname != "" || cfg.Domainname != "" || cfg.ExposedPorts != nil {
+		t.Errorf("shared network: hostname=%q domain=%q ports=%v, want all cleared", cfg.Hostname, cfg.Domainname, cfg.ExposedPorts)
+	}
+
+	// A user-set hostname on a normal network is kept.
+	old.HostConfig.NetworkMode = "bridge"
+	old.Config.Hostname = "myhost"
+	if cfg := containerConfig(old, image.InspectResponse{}, "x"); cfg.Hostname != "myhost" {
+		t.Errorf("bridge network: hostname = %q, want myhost", cfg.Hostname)
+	}
+}

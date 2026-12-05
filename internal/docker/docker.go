@@ -430,6 +430,22 @@ func containerConfig(old container.InspectResponse, oldImage image.InspectRespon
 	if strings.HasPrefix(old.ID, cfg.Hostname) {
 		cfg.Hostname = ""
 	}
+	// A container sharing another container's network (network_mode:
+	// container:<x> or Compose's service:<x>) reports that container's
+	// hostname, and the daemon rejects a hostname, MAC address or exposed
+	// ports on such a container. With the host's network the hostname is the
+	// host's, which an empty one gives anyway.
+	var mode container.NetworkMode
+	if old.HostConfig != nil {
+		mode = old.HostConfig.NetworkMode
+	}
+	if mode.IsContainer() || mode.IsHost() {
+		cfg.Hostname, cfg.Domainname = "", ""
+		cfg.MacAddress = "" //nolint:staticcheck // deprecated field, but still sent to the daemon
+		if mode.IsContainer() {
+			cfg.ExposedPorts = nil
+		}
+	}
 	img := oldImage.Config
 	if img == nil {
 		return &cfg
