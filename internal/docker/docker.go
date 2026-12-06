@@ -316,7 +316,7 @@ func (c *Client) Update(ctx context.Context, id string, opts UpdateOptions) erro
 	if err := c.api.ContainerStart(ctx, newID, container.StartOptions{}); err != nil {
 		return c.failNew(ctx, log, id, name, backup, newID, fmt.Errorf("start: %w", err), opts.NoRollback)
 	}
-	if err := c.waitHealthy(ctx, newID, opts.HealthTimeout); err != nil {
+	if err := c.waitHealthy(ctx, log, newID, opts.HealthTimeout); err != nil {
 		return c.failNew(ctx, log, id, name, backup, newID, err, opts.NoRollback)
 	}
 
@@ -384,14 +384,54 @@ func (c *Client) rollback(ctx context.Context, log *slog.Logger, oldID, name, ne
 	return &ErrRolledBack{Cause: cause}
 }
 
+// Docker's healthcheck defaults, used when the healthcheck leaves them unset.
+const (
+	defaultHealthInterval = 30 * time.Second
+	defaultHealthTimeout  = 30 * time.Second
+	// healthMargin is added to a healthcheck's own timing to allow for the
+	// container starting up and the probe running.
+	healthMargin = 10 * time.Second
+)
+
+// healthWait is how long to wait for a container with healthcheck hc: the
+// configured timeout, or longer if the healthcheck can't report a result in
+// that time. Docker only reports healthy after a probe succeeds, and probes
+// run every interval (failures during the start period don't count), so the
+// first useful result can take up to start period + interval + probe timeout.
+func healthWait(hc *container.HealthConfig, configured time.Duration) time.Duration {
+	if hc == nil || len(hc.Test) == 0 || hc.Test[0] == "NONE" {
+		return configured
+	}
+	interval, timeout := hc.Interval, hc.Timeout
+	if interval <= 0 {
+		interval = defaultHealthInterval
+	}
+	if timeout <= 0 {
+		timeout = defaultHealthTimeout
+	}
+	return max(configured, hc.StartPeriod+interval+timeout+healthMargin)
+}
+
 // waitHealthy waits until the container is healthy, or, without a
-// healthcheck, is still running when the timeout ends.
-func (c *Client) waitHealthy(ctx context.Context, id string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+// healthcheck, is still running when the timeout ends. A healthcheck that
+// runs too rarely to answer within the timeout extends it (see healthWait).
+func (c *Client) waitHealthy(ctx context.Context, log *slog.Logger, id string, configured time.Duration) error {
+	start := time.Now()
+	var deadline time.Time
+	timeout := configured
 	for {
 		ctr, err := c.api.ContainerInspect(ctx, id)
 		if err != nil {
 			return fmt.Errorf("inspect new container: %w", err)
+		}
+		if deadline.IsZero() {
+			if ctr.Config != nil {
+				timeout = healthWait(ctr.Config.Healthcheck, configured)
+			}
+			if timeout > configured {
+				log.Info("waiting longer for the healthcheck", "health_timeout", timeout, "configured", configured)
+			}
+			deadline = start.Add(timeout)
 		}
 		st := ctr.State
 		if !st.Running || st.Restarting {

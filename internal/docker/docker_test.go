@@ -3,6 +3,7 @@ package docker
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
@@ -166,5 +167,25 @@ func TestContainerConfigSharedNetwork(t *testing.T) {
 	old.Config.Hostname = "myhost"
 	if cfg := containerConfig(old, image.InspectResponse{}, "x"); cfg.Hostname != "myhost" {
 		t.Errorf("bridge network: hostname = %q, want myhost", cfg.Hostname)
+	}
+}
+
+func TestHealthWait(t *testing.T) {
+	s := time.Second
+	tests := []struct {
+		name string
+		hc   *container.HealthConfig
+		want time.Duration
+	}{
+		{"no healthcheck", nil, 30 * s},
+		{"disabled", &container.HealthConfig{Test: []string{"NONE"}}, 30 * s},
+		{"rare probe", &container.HealthConfig{Test: []string{"CMD", "x"}, Interval: 180 * s, Timeout: 10 * s, StartPeriod: 15 * s}, 215 * s},
+		{"docker defaults", &container.HealthConfig{Test: []string{"CMD", "x"}}, 70 * s},
+		{"fast probe keeps configured", &container.HealthConfig{Test: []string{"CMD", "x"}, Interval: 5 * s, Timeout: 3 * s}, 30 * s},
+	}
+	for _, tt := range tests {
+		if got := healthWait(tt.hc, 30*s); got != tt.want {
+			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
+		}
 	}
 }

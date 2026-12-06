@@ -148,7 +148,7 @@ Durations accept Go syntax (`90m`, `72h`) plus days and weeks (`3d`, `1.5d`, `2w
 | `--cleanup` | `false` | Remove the old image after a successful update. |
 | `--keep-anonymous-volumes` | `false` | Update containers that have anonymous volumes, reattaching those volumes. Without it, such containers are skipped. See [anonymous volumes](#anonymous-volumes). |
 | `--rollback` | `true` | Restore the old container if the new one fails to start or become healthy. With `--rollback=false`, the new container is left in place. See [Disabling rollback](#disabling-rollback). |
-| `--health-timeout` | `30s` | How long a new container has to become healthy, or, without a healthcheck, must stay running. |
+| `--health-timeout` | `30s` | How long a new container has to become healthy, or, without a healthcheck, must stay running. A healthcheck that probes too rarely to answer in time extends it automatically (see [How updates are applied](#how-updates-are-applied)). |
 | `--log-format` | `text` | `text` or `json`. |
 | `--log-level` | `info` | `debug`, `info`, `warn` or `error`. `debug` also lists the containers being ignored. |
 | `--metrics-addr` | | Serve Prometheus metrics at `http://<addr>/metrics`, e.g. `:9090`. Requires `--interval`. |
@@ -167,7 +167,7 @@ The Telegram bot token has no flag, so it never shows up in `ps`. Set it with `D
 | `duller.constraint` | Which versions are allowed, e.g. `">=16.2 <18"`. Defaults to the current major version. See [Version scope](#version-scope). |
 | `duller.keep-anonymous-volumes` | `true` or `false`; overrides `--keep-anonymous-volumes` for this container. |
 | `duller.rollback` | `true` or `false`; overrides `--rollback` for this container. |
-| `duller.health-timeout` | Overrides `--health-timeout` for this container, e.g. `3m` for an app that runs migrations on start. |
+| `duller.health-timeout` | Overrides `--health-timeout` for this container, e.g. `3m` for an app that runs migrations on start. Healthcheck timing still extends it if needed. |
 | `duller.tag-scheme` | Forces a tag format: `linuxserver`, `hotio` or `default`. Normally guessed from the image name. See [Tag formats](#tag-formats). |
 
 An invalid label value makes that container fail with an error naming the label.
@@ -272,7 +272,7 @@ An image's age comes from its build time, read from the image config's `created`
    - Settings that came from the old image's own defaults (environment variables, command, entrypoint, working directory, user, labels, exposed ports, volume paths, healthcheck, stop signal) are dropped, so the new image's defaults apply.
    - Static IPs and network aliases are kept. Automatically assigned IPs and MAC addresses are reassigned.
 3. Rename the old container to `<name>-duller-old-<unix time>` and stop it.
-4. Create and start the new container under the original name, then wait up to `--health-timeout` for it to become healthy (or, without a healthcheck, to stay running).
+4. Create and start the new container under the original name, then wait up to `--health-timeout` for it to become healthy (or, without a healthcheck, to stay running). Docker only marks a container healthy after a probe succeeds, so if the container's healthcheck can't answer in that time, duller waits for start period + interval + probe timeout + 10s instead. For example, a check every 3 minutes with a 15s start period and 10s timeout gets 3m35s. This is logged as `waiting longer for the healthcheck`.
 5. On success, remove the old container (and its image, with `--cleanup`). On failure, remove the new container, rename the old one back and start it.
 
 ### Disabling rollback
