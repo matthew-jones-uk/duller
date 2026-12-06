@@ -167,6 +167,7 @@ The Telegram bot token has no flag, so it never shows up in `ps`. Set it with `D
 | `duller.constraint` | Which versions are allowed, e.g. `">=16.2 <18"`. Defaults to the current major version. See [Version scope](#version-scope). |
 | `duller.keep-anonymous-volumes` | `true` or `false`; overrides `--keep-anonymous-volumes` for this container. |
 | `duller.rollback` | `true` or `false`; overrides `--rollback` for this container. |
+| `duller.health-timeout` | Overrides `--health-timeout` for this container, e.g. `3m` for an app that runs migrations on start. |
 | `duller.tag-scheme` | Forces a tag format: `linuxserver`, `hotio` or `default`. Normally guessed from the image name. See [Tag formats](#tag-formats). |
 
 An invalid label value makes that container fail with an error naming the label.

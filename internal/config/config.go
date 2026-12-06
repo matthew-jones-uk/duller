@@ -26,6 +26,7 @@ const (
 	LabelKeepVols   = "duller.keep-anonymous-volumes"
 	LabelRollback   = "duller.rollback"
 	LabelTagScheme  = "duller.tag-scheme"
+	LabelHealth     = "duller.health-timeout"
 )
 
 // Config holds the global settings.
@@ -83,7 +84,7 @@ func Load(args []string, getenv func(string) string, usageOut io.Writer) (Config
 	fs.BoolVar(&c.TelegramDryRun, "telegram-dry-run", false, "on dry runs, also message the updates that would be made")
 	fs.StringVar(&c.ConfigFile, "config", "", "YAML (or JSON) config file; flags and DULLER_* environment variables override it")
 	fs.Usage = func() {
-		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to newer images, optionally only once those\nimages are at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n  %s=true|false   override --rollback\n  %s=<name>     force a tag format: %s (default: guessed from the image name)\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols, LabelRollback, LabelTagScheme, strings.Join(version.SchemeNames(), ", "))
+		fmt.Fprintf(usageOut, "Usage: duller [flags]\n\nUpdates running Docker containers to newer images, optionally only once those\nimages are at least --min-age old.\nEvery flag can also be set as DULLER_<NAME>, e.g. DULLER_MIN_AGE=3d, or in a\nYAML config file (--config); flags win over the environment, which wins over\nthe file.\n\nContainer labels:\n  %s=true|false   opt in or out\n  %s=<duration>  override --min-age\n  %s=<expr>   allowed versions, e.g. \">=16.2 <18\" (default: same major)\n  %s=true|false   override --keep-anonymous-volumes\n  %s=true|false   override --rollback\n  %s=<name>     force a tag format: %s (default: guessed from the image name)\n  %s=<duration>  override --health-timeout\n\nFlags:\n", LabelEnable, LabelMinAge, LabelConstraint, LabelKeepVols, LabelRollback, LabelTagScheme, strings.Join(version.SchemeNames(), ", "), LabelHealth)
 		fs.PrintDefaults()
 	}
 
@@ -167,13 +168,16 @@ type Container struct {
 	KeepVolumes bool
 	Rollback    bool
 	TagScheme   string // forced tag scheme; "" picks automatically
+	// HealthTimeout is how long the new container has to become healthy (or,
+	// without a healthcheck, must stay running).
+	HealthTimeout time.Duration
 }
 
 // ForContainer works out the settings for the container called name: the
 // global settings, then its entry in the config file, then its labels.
 // An explicit enable=false opts out even with --all.
 func (c Config) ForContainer(name string, labels map[string]string) (Container, error) {
-	out := Container{Enabled: c.All, MinAge: c.MinAge, KeepVolumes: c.KeepVolumes, Rollback: c.Rollback}
+	out := Container{Enabled: c.All, MinAge: c.MinAge, KeepVolumes: c.KeepVolumes, Rollback: c.Rollback, HealthTimeout: c.HealthTimeout}
 	if fileLabels, ok := c.containers[name]; ok {
 		if err := applyLabels(&out, fileLabels, "config file: containers."+name); err != nil {
 			return out, err
@@ -224,6 +228,14 @@ func applyLabels(out *Container, labels map[string]string, source string) error 
 	if v, ok := labels[LabelMinAge]; ok {
 		if err := (*duration)(&out.MinAge).Set(v); err != nil {
 			return wrap(LabelMinAge, err)
+		}
+	}
+	if v, ok := labels[LabelHealth]; ok {
+		if err := (*duration)(&out.HealthTimeout).Set(v); err != nil {
+			return wrap(LabelHealth, err)
+		}
+		if out.HealthTimeout <= 0 {
+			return wrap(LabelHealth, fmt.Errorf("must be positive, got %q", v))
 		}
 	}
 	if v, ok := labels[LabelConstraint]; ok {

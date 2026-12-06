@@ -151,3 +151,29 @@ func TestTagSchemeSetting(t *testing.T) {
 		t.Error("unknown scheme in config file should fail at startup")
 	}
 }
+
+func TestHealthTimeoutSetting(t *testing.T) {
+	c := Config{HealthTimeout: 30 * time.Second}
+	if s, _ := c.ForContainer("x", nil); s.HealthTimeout != 30*time.Second {
+		t.Errorf("default = %s", s.HealthTimeout)
+	}
+	if s, err := c.ForContainer("x", map[string]string{LabelHealth: "3m"}); err != nil || s.HealthTimeout != 3*time.Minute {
+		t.Errorf("label: %+v %v", s, err)
+	}
+	for _, bad := range []string{"0s", "-5s", "soon"} {
+		if _, err := c.ForContainer("x", map[string]string{LabelHealth: bad}); err == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+	path := writeConfig(t, "containers:\n  slow:\n    health-timeout: 2m\n")
+	fc, err := Load([]string{"--config", path}, env(nil), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := fc.ForContainer("slow", nil); s.HealthTimeout != 2*time.Minute {
+		t.Errorf("file = %s", s.HealthTimeout)
+	}
+	if s, _ := fc.ForContainer("slow", map[string]string{LabelHealth: "5m"}); s.HealthTimeout != 5*time.Minute {
+		t.Errorf("label should win over file: %s", s.HealthTimeout)
+	}
+}

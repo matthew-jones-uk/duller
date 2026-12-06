@@ -37,6 +37,8 @@ containers:
   #   constraint: ">=16 <18"
   #   keep-anonymous-volumes: true
   #   rollback: false
+  # slow-app:
+  #   health-timeout: 3m          # takes a while to start
   # some-app:
   #   tag-scheme: hotio           # linuxserver, hotio or default; normally guessed from the image name
   # legacy-app:

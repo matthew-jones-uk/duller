@@ -188,7 +188,7 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) (Result, bool)
 	opts := docker.UpdateOptions{
 		Pull:           repo + "@" + d.Digest,
 		Reference:      d.Reference,
-		HealthTimeout:  u.Config.HealthTimeout,
+		HealthTimeout:  settings.HealthTimeout,
 		RemoveOldImage: u.Config.Cleanup,
 		KeepVolumes:    settings.KeepVolumes,
 		NoRollback:     !settings.Rollback,
