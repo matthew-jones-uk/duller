@@ -227,9 +227,13 @@ type UpdateOptions struct {
 	HealthTimeout time.Duration
 	// RemoveOldImage removes the previous image after a successful update.
 	RemoveOldImage bool
-	// KeepVolumes reattaches the old container's anonymous volumes. Without
-	// it, Update refuses containers that have any.
+	// KeepVolumes reattaches the old container's anonymous volumes.
 	KeepVolumes bool
+	// DiscardVolumes gives the new container fresh anonymous volumes and
+	// deletes the old container's once the update succeeds. With neither
+	// KeepVolumes nor DiscardVolumes, Update refuses containers that have
+	// anonymous volumes; with both, it refuses every container.
+	DiscardVolumes bool
 	// NoRollback leaves a new container that fails to start or become
 	// healthy in place, keeping the old one stopped under its backup name,
 	// instead of restoring the old one. Failures before the new container
@@ -284,12 +288,11 @@ func (c *Client) Update(ctx context.Context, id string, opts UpdateOptions) erro
 
 	cfg := containerConfig(old, oldImage, opts.Reference)
 	hostCfg := *old.HostConfig
-	if anon := anonymousVolumes(old); len(anon) > 0 {
-		if !opts.KeepVolumes {
-			return fmt.Errorf("container has anonymous volumes and KeepVolumes is off")
-		}
-		hostCfg.Mounts = append(slices.Clone(hostCfg.Mounts), anon...)
+	mounts, err := volumeMounts(old, opts)
+	if err != nil {
+		return err
 	}
+	hostCfg.Mounts = mounts
 	firstNet, extraNets := networks(old)
 
 	// Move the old container out of the way, keeping it for rollback.
@@ -299,28 +302,30 @@ func (c *Client) Update(ctx context.Context, id string, opts UpdateOptions) erro
 	}
 	log.Info("stopping old container")
 	if err := c.api.ContainerStop(ctx, id, container.StopOptions{}); err != nil {
-		return c.rollback(ctx, log, id, name, "", fmt.Errorf("stop: %w", err))
+		return c.rollback(ctx, log, id, name, "", fmt.Errorf("stop: %w", err), false)
 	}
 
 	created, err := c.api.ContainerCreate(ctx, cfg, &hostCfg, firstNet, nil, name)
 	if err != nil {
-		return c.rollback(ctx, log, id, name, "", fmt.Errorf("create: %w", err))
+		return c.rollback(ctx, log, id, name, "", fmt.Errorf("create: %w", err), false)
 	}
 	newID := created.ID
 	for netName, ep := range extraNets {
 		if err := c.api.NetworkConnect(ctx, netName, newID, ep); err != nil {
-			return c.failNew(ctx, log, id, name, backup, newID, fmt.Errorf("connect network %s: %w", netName, err), opts.NoRollback)
+			return c.failNew(ctx, log, id, name, backup, newID, fmt.Errorf("connect network %s: %w", netName, err), opts)
 		}
 	}
 	log.Info("starting new container", "image", opts.Reference, "digest", opts.Pull)
 	if err := c.api.ContainerStart(ctx, newID, container.StartOptions{}); err != nil {
-		return c.failNew(ctx, log, id, name, backup, newID, fmt.Errorf("start: %w", err), opts.NoRollback)
+		return c.failNew(ctx, log, id, name, backup, newID, fmt.Errorf("start: %w", err), opts)
 	}
 	if err := c.waitHealthy(ctx, log, newID, opts.HealthTimeout); err != nil {
-		return c.failNew(ctx, log, id, name, backup, newID, err, opts.NoRollback)
+		return c.failNew(ctx, log, id, name, backup, newID, err, opts)
 	}
 
-	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{}); err != nil {
+	// RemoveVolumes deletes only the container's anonymous volumes; named
+	// volumes and bind mounts are never removed by it.
+	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{RemoveVolumes: opts.DiscardVolumes}); err != nil {
 		log.Warn("could not remove old container", "name", backup, "error", err)
 	}
 	if opts.RemoveOldImage && oldImage.ID != newImage.ID {
@@ -355,23 +360,24 @@ func (c *Client) pull(ctx context.Context, opts UpdateOptions) error {
 
 // failNew handles a failure once the new container exists: roll back, or,
 // with noRollback, leave everything as it is.
-func (c *Client) failNew(ctx context.Context, log *slog.Logger, oldID, name, backup, newID string, cause error, noRollback bool) error {
-	if noRollback {
+func (c *Client) failNew(ctx context.Context, log *slog.Logger, oldID, name, backup, newID string, cause error, opts UpdateOptions) error {
+	if opts.NoRollback {
 		log.Error("update failed; rollback disabled, leaving the new container in place", "error", cause, "old_container", backup)
 		return &ErrNotRolledBack{Cause: cause, Backup: backup}
 	}
-	return c.rollback(ctx, log, oldID, name, newID, cause)
+	return c.rollback(ctx, log, oldID, name, newID, cause, opts.DiscardVolumes)
 }
 
 // rollback removes the new container (if any) and restores the old one.
-// It returns cause wrapped in ErrRolledBack, or a combined error if the
-// rollback itself failed.
-func (c *Client) rollback(ctx context.Context, log *slog.Logger, oldID, name, newID string, cause error) error {
+// With removeVolumes, the new container's own anonymous volumes (fresh ones,
+// when discarding the old) are removed with it. It returns cause wrapped in
+// ErrRolledBack, or a combined error if the rollback itself failed.
+func (c *Client) rollback(ctx context.Context, log *slog.Logger, oldID, name, newID string, cause error, removeVolumes bool) error {
 	log.Error("update failed, rolling back", "error", cause)
 	// Use a fresh context so a cancelled run still restores the container.
 	ctx = context.WithoutCancel(ctx)
 	if newID != "" {
-		if err := c.api.ContainerRemove(ctx, newID, container.RemoveOptions{Force: true}); err != nil {
+		if err := c.api.ContainerRemove(ctx, newID, container.RemoveOptions{Force: true, RemoveVolumes: removeVolumes}); err != nil {
 			return fmt.Errorf("%w; rollback failed removing new container: %v", cause, err)
 		}
 	}
@@ -535,6 +541,24 @@ func containerConfig(old container.InspectResponse, oldImage image.InspectRespon
 		cfg.Healthcheck = nil
 	}
 	return &cfg
+}
+
+// volumeMounts returns the new container's HostConfig.Mounts: the old ones,
+// plus the old anonymous volumes when keeping them. Discarding adds nothing:
+// Docker creates fresh anonymous volumes for the new image's VOLUME paths.
+func volumeMounts(old container.InspectResponse, opts UpdateOptions) ([]mount.Mount, error) {
+	if opts.KeepVolumes && opts.DiscardVolumes {
+		return nil, fmt.Errorf("both keeping and discarding anonymous volumes requested")
+	}
+	anon := anonymousVolumes(old)
+	switch {
+	case len(anon) == 0 || opts.DiscardVolumes:
+		return old.HostConfig.Mounts, nil
+	case opts.KeepVolumes:
+		return append(slices.Clone(old.HostConfig.Mounts), anon...), nil
+	default:
+		return nil, fmt.Errorf("container has anonymous volumes and neither keeping nor discarding them is enabled")
+	}
 }
 
 // anonymousVolumes returns mounts that reattach the old container's anonymous

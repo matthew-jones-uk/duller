@@ -33,7 +33,7 @@ The container's state after the last run. Each managed container has one series 
 | `up_to_date` | Already on the newest eligible image, or was successfully updated during this run. |
 | `deferred` | Newer images exist, but none is old enough yet (`--min-age`). |
 | `update_available` | An update was found but not applied, because this was a `--dry-run`. |
-| `skipped` | Not updated because it has anonymous volumes and `--keep-anonymous-volumes` / `duller.keep-anonymous-volumes` is off. |
+| `skipped` | Not updated because it has anonymous volumes and neither keeping (`duller.keep-anonymous-volumes`) nor discarding (`duller.discard-anonymous-volumes`) them is turned on. |
 | `failed` | Something went wrong. See below. |
 
 `failed` covers:

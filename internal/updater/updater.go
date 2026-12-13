@@ -129,8 +129,8 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) (Result, bool)
 		return res, false
 	}
 	log.Info("checking container", "min_age", settings.MinAge)
-	if len(c.AnonymousVolumes) > 0 && !settings.KeepVolumes {
-		log.Warn("skipping: anonymous volumes would be replaced with empty ones; set --keep-anonymous-volumes or label "+config.LabelKeepVols+"=true to reattach them",
+	if len(c.AnonymousVolumes) > 0 && !settings.KeepVolumes && !settings.DiscardVolumes {
+		log.Warn("skipping: anonymous volumes would be replaced with empty ones; set label "+config.LabelKeepVols+"=true to reattach them, or "+config.LabelDiscardVols+"=true to update anyway and discard them",
 			"volumes", strings.Join(c.AnonymousVolumes, ", "))
 		res.State = Skipped
 		return res, true
@@ -191,11 +191,16 @@ func (u *Updater) handle(ctx context.Context, c docker.Container) (Result, bool)
 		HealthTimeout:  settings.HealthTimeout,
 		RemoveOldImage: u.Config.Cleanup,
 		KeepVolumes:    settings.KeepVolumes,
+		DiscardVolumes: settings.DiscardVolumes,
 		NoRollback:     !settings.Rollback,
 	}
 	if r, err := ref.New(repo); err == nil {
 		opts.ServerAddress = r.Registry
 		opts.Username, opts.Password = registry.PullAuth(r.Registry)
+	}
+	if len(c.AnonymousVolumes) > 0 && settings.DiscardVolumes {
+		log.Warn("discarding anonymous volumes: the new container gets fresh ones and the old ones are deleted once it is healthy",
+			"volumes", strings.Join(c.AnonymousVolumes, ", "))
 	}
 	if err := u.Docker.Update(ctx, c.ID, opts); err != nil {
 		var rb *docker.ErrRolledBack

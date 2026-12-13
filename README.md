@@ -147,6 +147,7 @@ Durations accept Go syntax (`90m`, `72h`) plus days and weeks (`3d`, `1.5d`, `2w
 | `--interval` | none | Repeat every interval instead of running once. |
 | `--cleanup` | `false` | Remove the old image after a successful update. |
 | `--keep-anonymous-volumes` | `false` | Update containers that have anonymous volumes, reattaching those volumes. Without it, such containers are skipped. See [anonymous volumes](#anonymous-volumes). |
+| `--discard-anonymous-volumes` | `false` | Update containers that have anonymous volumes, giving the new container fresh ones and deleting the old ones after a successful update. Their contents are lost. |
 | `--rollback` | `true` | Restore the old container if the new one fails to start or become healthy. With `--rollback=false`, the new container is left in place. See [Disabling rollback](#disabling-rollback). |
 | `--health-timeout` | `30s` | How long a new container has to become healthy, or, without a healthcheck, must stay running. A healthcheck that probes too rarely to answer in time extends it automatically (see [How updates are applied](#how-updates-are-applied)). |
 | `--log-format` | `text` | `text` or `json`. |
@@ -166,6 +167,7 @@ The Telegram bot token has no flag, so it never shows up in `ps`. Set it with `D
 | `duller.min-age` | Overrides the global minimum age for this container, e.g. `7d`. |
 | `duller.constraint` | Which versions are allowed, e.g. `">=16.2 <18"`. Defaults to the current major version. See [Version scope](#version-scope). |
 | `duller.keep-anonymous-volumes` | `true` or `false`; overrides `--keep-anonymous-volumes` for this container. |
+| `duller.discard-anonymous-volumes` | `true` or `false`; overrides `--discard-anonymous-volumes` for this container. |
 | `duller.rollback` | `true` or `false`; overrides `--rollback` for this container. |
 | `duller.health-timeout` | Overrides `--health-timeout` for this container, e.g. `3m` for an app that runs migrations on start. Healthcheck timing still extends it if needed. |
 | `duller.tag-scheme` | Forces a tag format: `linuxserver`, `hotio` or `default`. Normally guessed from the image name. See [Tag formats](#tag-formats). |
@@ -180,7 +182,7 @@ The file uses the same names as the flags. Unknown keys and invalid values stop 
 min-age: 3d
 all: false
 interval: 6h
-# dry-run, cleanup, keep-anonymous-volumes, rollback, health-timeout, log-format, log-level
+# dry-run, cleanup, keep-anonymous-volumes, discard-anonymous-volumes, rollback, health-timeout, log-format, log-level
 
 metrics:
   addr: ":9090"
@@ -294,6 +296,21 @@ A recreated container is a new container. Anything written inside it rather than
 ### Anonymous volumes
 
 Anonymous volumes are the ones Docker creates for an image's `VOLUME` paths, or for `-v /path`, when you don't name them. A plain recreate would give the new container empty ones. So by default duller **skips** containers that have anonymous volumes and logs a warning. Turn on `--keep-anonymous-volumes`, or label the container `duller.keep-anonymous-volumes=true`, to update it with those volumes reattached at the same paths.
+
+For volumes whose contents don't matter, such as caches, use `--discard-anonymous-volumes` or the label `duller.discard-anonymous-volumes=true` instead:
+
+- The new container gets fresh anonymous volumes, which Docker fills from the new image as on a first `docker run`.
+- Once the new container is healthy, the old one is removed together with its anonymous volumes. Named volumes and bind mounts are never deleted, and carry over as usual.
+- If the update fails, nothing is deleted. A rollback restarts the old container with its volumes, and with rollback disabled, the old container is kept stopped with them.
+- duller logs `discarding anonymous volumes` with their paths before updating.
+
+Anything written to those paths is lost at every update, so check first which paths they are:
+
+```
+docker inspect <container> --format '{{range .Mounts}}{{.Type}} {{.Name}} -> {{.Destination}}{{"\n"}}{{end}}'
+```
+
+`volume` entries with a long random hex name are anonymous. Keeping and discarding can't both be on for a container; that's reported as a failure for it.
 
 ### Containers that depend on others
 

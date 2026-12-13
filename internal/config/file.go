@@ -31,6 +31,7 @@ type fileConfig struct {
 	Interval      *scalar `yaml:"interval"`
 	Cleanup       *scalar `yaml:"cleanup"`
 	KeepVolumes   *scalar `yaml:"keep-anonymous-volumes"`
+	DiscardVols   *scalar `yaml:"discard-anonymous-volumes"`
 	Rollback      *scalar `yaml:"rollback"`
 	HealthTimeout *scalar `yaml:"health-timeout"`
 	LogFormat     *scalar `yaml:"log-format"`
@@ -57,6 +58,7 @@ type containerFile struct {
 	MinAge      *scalar `yaml:"min-age"`
 	Constraint  *scalar `yaml:"constraint"`
 	KeepVolumes *scalar `yaml:"keep-anonymous-volumes"`
+	DiscardVols *scalar `yaml:"discard-anonymous-volumes"`
 	Rollback    *scalar `yaml:"rollback"`
 	TagScheme   *scalar `yaml:"tag-scheme"`
 	Health      *scalar `yaml:"health-timeout"`
@@ -65,20 +67,21 @@ type containerFile struct {
 // flagValues maps flag names to the values set in the file.
 func (f *fileConfig) flagValues() map[string]*scalar {
 	return map[string]*scalar{
-		"min-age":                f.MinAge,
-		"all":                    f.All,
-		"dry-run":                f.DryRun,
-		"interval":               f.Interval,
-		"cleanup":                f.Cleanup,
-		"keep-anonymous-volumes": f.KeepVolumes,
-		"rollback":               f.Rollback,
-		"health-timeout":         f.HealthTimeout,
-		"log-format":             f.LogFormat,
-		"log-level":              f.LogLevel,
-		"metrics-addr":           f.Metrics.Addr,
-		"metrics-file":           f.Metrics.File,
-		"telegram-chat-id":       f.Telegram.ChatID,
-		"telegram-dry-run":       f.Telegram.DryRun,
+		"min-age":                   f.MinAge,
+		"all":                       f.All,
+		"dry-run":                   f.DryRun,
+		"interval":                  f.Interval,
+		"cleanup":                   f.Cleanup,
+		"keep-anonymous-volumes":    f.KeepVolumes,
+		"discard-anonymous-volumes": f.DiscardVols,
+		"rollback":                  f.Rollback,
+		"health-timeout":            f.HealthTimeout,
+		"log-format":                f.LogFormat,
+		"log-level":                 f.LogLevel,
+		"metrics-addr":              f.Metrics.Addr,
+		"metrics-file":              f.Metrics.File,
+		"telegram-chat-id":          f.Telegram.ChatID,
+		"telegram-dry-run":          f.Telegram.DryRun,
 	}
 }
 
@@ -87,13 +90,14 @@ func (f *fileConfig) flagValues() map[string]*scalar {
 func (cf containerFile) labels() map[string]string {
 	out := map[string]string{}
 	for label, v := range map[string]*scalar{
-		LabelEnable:     cf.Enable,
-		LabelMinAge:     cf.MinAge,
-		LabelConstraint: cf.Constraint,
-		LabelKeepVols:   cf.KeepVolumes,
-		LabelRollback:   cf.Rollback,
-		LabelTagScheme:  cf.TagScheme,
-		LabelHealth:     cf.Health,
+		LabelEnable:      cf.Enable,
+		LabelMinAge:      cf.MinAge,
+		LabelConstraint:  cf.Constraint,
+		LabelKeepVols:    cf.KeepVolumes,
+		LabelDiscardVols: cf.DiscardVols,
+		LabelRollback:    cf.Rollback,
+		LabelTagScheme:   cf.TagScheme,
+		LabelHealth:      cf.Health,
 	} {
 		if v != nil {
 			out[label] = string(*v)

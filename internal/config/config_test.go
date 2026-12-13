@@ -177,3 +177,31 @@ func TestHealthTimeoutSetting(t *testing.T) {
 		t.Errorf("label should win over file: %s", s.HealthTimeout)
 	}
 }
+
+func TestDiscardVolumesSetting(t *testing.T) {
+	var c Config
+	if s, err := c.ForContainer("x", map[string]string{LabelDiscardVols: "true"}); err != nil || !s.DiscardVolumes || s.KeepVolumes {
+		t.Errorf("label: %+v %v", s, err)
+	}
+	if _, err := c.ForContainer("x", map[string]string{LabelDiscardVols: "true", LabelKeepVols: "true"}); err == nil {
+		t.Error("keep and discard together should fail")
+	}
+	// A label can turn off a global keep to discard instead.
+	c.KeepVolumes = true
+	if s, err := c.ForContainer("x", map[string]string{LabelDiscardVols: "true", LabelKeepVols: "false"}); err != nil || !s.DiscardVolumes {
+		t.Errorf("override global keep: %+v %v", s, err)
+	}
+	if _, err := c.ForContainer("x", map[string]string{LabelDiscardVols: "yes please"}); err == nil {
+		t.Error("bad bool should fail")
+	}
+	fc, err := Load([]string{"--config", writeConfig(t, "containers:\n  media:\n    discard-anonymous-volumes: true\n")}, env(nil), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := fc.ForContainer("media", nil); !s.DiscardVolumes {
+		t.Error("file discard-anonymous-volumes not applied")
+	}
+	if fc, err := Load([]string{"--discard-anonymous-volumes"}, env(nil), io.Discard); err != nil || !fc.DiscardVolumes {
+		t.Errorf("flag: %v", err)
+	}
+}

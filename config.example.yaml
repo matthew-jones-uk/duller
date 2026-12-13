@@ -15,6 +15,7 @@ all: false
 # dry-run: true
 # cleanup: false                 # remove the old image after a successful update
 # keep-anonymous-volumes: false  # otherwise containers with anonymous volumes are skipped
+# discard-anonymous-volumes: false  # update them anyway, replacing anonymous volumes with fresh ones
 # rollback: true                 # false: leave a failed new container in place, keep the old one stopped
 # health-timeout: 30s
 # log-format: text               # text or json
@@ -36,6 +37,8 @@ containers:
   # postgres:
   #   constraint: ">=16 <18"
   #   keep-anonymous-volumes: true
+  # media-server:
+  #   discard-anonymous-volumes: true   # its only anonymous volume is a cache
   #   rollback: false
   # slow-app:
   #   health-timeout: 3m          # takes a while to start

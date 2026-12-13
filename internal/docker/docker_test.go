@@ -123,6 +123,38 @@ func TestAnonymousVolumes(t *testing.T) {
 	}
 }
 
+func TestVolumeMounts(t *testing.T) {
+	named := mount.Mount{Type: mount.TypeVolume, Source: "named", Target: "/named"}
+	old := container.InspectResponse{
+		ContainerJSONBase: &container.ContainerJSONBase{HostConfig: &container.HostConfig{Mounts: []mount.Mount{named}}},
+		Mounts: []container.MountPoint{
+			{Type: mount.TypeVolume, Name: "named", Destination: "/named", RW: true},
+			{Type: mount.TypeVolume, Name: "9c1b", Destination: "/cache", RW: true},
+		},
+	}
+	if _, err := volumeMounts(old, UpdateOptions{}); err == nil {
+		t.Error("anonymous volumes with neither option should be refused")
+	}
+	if _, err := volumeMounts(old, UpdateOptions{KeepVolumes: true, DiscardVolumes: true}); err == nil {
+		t.Error("keep and discard together should be refused")
+	}
+	got, err := volumeMounts(old, UpdateOptions{KeepVolumes: true})
+	if want := []mount.Mount{named, {Type: mount.TypeVolume, Source: "9c1b", Target: "/cache"}}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("keep = %+v %v, want %+v", got, err, want)
+	}
+	// Discarding keeps the named volume and leaves /cache for Docker to
+	// create afresh.
+	got, err = volumeMounts(old, UpdateOptions{DiscardVolumes: true})
+	if err != nil || !slices.Equal(got, []mount.Mount{named}) {
+		t.Errorf("discard = %+v %v", got, err)
+	}
+	none := old
+	none.Mounts = old.Mounts[:1]
+	if got, err := volumeMounts(none, UpdateOptions{}); err != nil || !slices.Equal(got, []mount.Mount{named}) {
+		t.Errorf("no anonymous volumes = %+v %v", got, err)
+	}
+}
+
 func TestDependents(t *testing.T) {
 	mk := func(id, name string, hc container.HostConfig) container.InspectResponse {
 		return container.InspectResponse{ContainerJSONBase: &container.ContainerJSONBase{ID: id, Name: "/" + name, HostConfig: &hc}}
